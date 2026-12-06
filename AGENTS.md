@@ -1,0 +1,37 @@
+# AGENTS.md: mcp-dispatch-pg
+
+Postgres connections, independent module migrations, and shared content tables.
+This file is for work on the package; README.md describes using it.
+
+## Set up and check
+
+```sh
+uv sync
+uv run ruff check .
+uv run ruff format --check .
+uv run mypy
+uv run pytest -rs
+uv build
+```
+
+Set `MCP_DISPATCH_PG_TEST_URL` for real database tests. Each test owns a database;
+the role must have CREATEDB and extension creation privileges, with pgvector available.
+
+## Layout
+
+- `src/mcp_dispatch_pg/pool.py`: a call's transaction and independent transactions.
+- `src/mcp_dispatch_pg/migrate.py`: registration, ordering, checksums, ledger, locking.
+- `src/mcp_dispatch_pg/cli.py`: migrate/status, with addresses read from the environment.
+- `src/mcp_dispatch_pg/migrations/core/`: SQL shipped in the wheel.
+- `tests/`: sentence names, server tests isolated by a database fixture, local checks.
+
+## Rules
+
+- Plain SQL and fully qualified objects. Never change a connection's search path.
+- One migration file is one transaction. Never edit or remove an applied file.
+- Register prerequisites explicitly. Refuse checksum drift and unknown ledger rows.
+- Never print a database address, driver error containing it, or a secret.
+- One way to do a thing. An error says what the caller should change.
+- Keep dependencies to psycopg and psycopg-pool. Python 3.12+, ruff and mypy clean.
+- No record-writing functions, queue functions, search, or module-specific tables yet.
+- Do not commit, push, tag, or stash unless explicitly asked.
