@@ -2,7 +2,7 @@
 -- NULL = 00; nonnull = 01 || int8send(byte length) || bytes.
 -- Text and jsonb::text use UTF-8; blob uses raw bytes. SHA-256 is built into PG.
 CREATE FUNCTION core.record_hash(type text, title text, text text, data jsonb, blob bytea)
-RETURNS bytea LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER AS $$
+RETURNS bytea LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     fields bytea[] := ARRAY[pg_catalog.convert_to($1, 'UTF8'),
         pg_catalog.convert_to($2, 'UTF8'), pg_catalog.convert_to($3, 'UTF8'),
@@ -25,7 +25,7 @@ $$;
 -- Helpers centralize actor, placement, work and event rules without writing
 -- record content. Placement checks share-lock the root and parent.
 CREATE FUNCTION core._record_actor(actor text) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR NOT EXISTS (SELECT 1 FROM core.actor AS a WHERE a.slug = $1) THEN
         RAISE EXCEPTION 'Register the actor in core.actor before writing a record';
@@ -34,7 +34,7 @@ END;
 $$;
 
 CREATE FUNCTION core._record_ids(ids bigint[]) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR COALESCE(pg_catalog.array_ndims($1), 1) <> 1
        OR COALESCE(pg_catalog.array_lower($1, 1), 1) <> 1 THEN
@@ -47,7 +47,7 @@ END;
 $$;
 
 CREATE FUNCTION core._record_place(type text, root bigint, parent bigint, id bigint DEFAULT NULL)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     allowed text[];
     above_type text;
@@ -90,7 +90,7 @@ END;
 $$;
 
 CREATE FUNCTION core._record_work(id bigint) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE artifact text;
 BEGIN
     FOR artifact IN
@@ -106,7 +106,7 @@ $$;
 
 CREATE FUNCTION core._record_event(
     id bigint, action text, actor text, note jsonb, details jsonb DEFAULT '{}', always boolean DEFAULT false
-) RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     INSERT INTO core.event (record, event, actor, at, payload)
     SELECT r.id, $2, $3, pg_catalog.statement_timestamp(),
@@ -117,7 +117,7 @@ END;
 $$;
 
 CREATE FUNCTION core._record_underived(ids bigint[]) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     DELETE FROM core.summary AS s WHERE s.record = ANY($1);
     DELETE FROM core.keyword AS k WHERE k.record = ANY($1);
@@ -131,7 +131,7 @@ CREATE FUNCTION core.put(
     data jsonb DEFAULT NULL, blob bytea DEFAULT NULL, root bigint DEFAULT NULL,
     parent bigint DEFAULT NULL, pos double precision DEFAULT NULL, owner text DEFAULT NULL,
     tokens integer DEFAULT NULL, note jsonb DEFAULT NULL
-) RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE result bigint;
 BEGIN
     PERFORM core._record_actor($2);
@@ -152,7 +152,7 @@ CREATE FUNCTION core.edit(
     data jsonb DEFAULT NULL, merge jsonb DEFAULT NULL, blob bytea DEFAULT NULL,
     type text DEFAULT NULL, clear text[] DEFAULT '{}', expect text DEFAULT NULL,
     tokens integer DEFAULT NULL, note jsonb DEFAULT NULL
-) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     old core.record%ROWTYPE;
     fresh core.record%ROWTYPE;
@@ -230,7 +230,7 @@ $$;
 CREATE FUNCTION core.patch(
     id bigint, actor text, path text[], value jsonb DEFAULT NULL,
     expect text DEFAULT NULL, note jsonb DEFAULT NULL
-) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     current_data jsonb;
     fresh jsonb;
@@ -290,7 +290,7 @@ CREATE FUNCTION core.move(
     id bigint, actor text, root bigint DEFAULT NULL, parent bigint DEFAULT NULL,
     pos double precision DEFAULT NULL, owner text DEFAULT NULL,
     clear text[] DEFAULT '{}', note jsonb DEFAULT NULL
-) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE old core.record%ROWTYPE; fresh core.record%ROWTYPE; containing_type text;
 BEGIN
     PERFORM core._record_actor($2);
@@ -340,7 +340,7 @@ $$;
 
 CREATE FUNCTION core.retire(
     ids bigint[], actor text, note jsonb DEFAULT NULL, below boolean DEFAULT false
-) RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     targets bigint[];
     result bigint[];
@@ -391,7 +391,7 @@ END;
 $$;
 
 CREATE FUNCTION core.restore(ids bigint[], actor text, note jsonb DEFAULT NULL)
-RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE targets bigint[]; named bigint; result bigint[]; carried bigint;
 BEGIN
     PERFORM core._record_actor($2);
@@ -431,7 +431,7 @@ END;
 $$;
 
 CREATE FUNCTION core.replace(olds bigint[], news bigint[], actor text, note jsonb DEFAULT NULL)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE pair record; taken bigint[]; watermark bigint;
 BEGIN
     PERFORM core._record_actor($3);
@@ -482,7 +482,7 @@ $$;
 
 CREATE FUNCTION core.commit(
     record bigint, holder text, actor text, media text DEFAULT NULL, note jsonb DEFAULT NULL
-) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE draft core.working%ROWTYPE; blob_hash bytea; changed boolean; watermark bigint; clears text[] := '{}';
 BEGIN
     PERFORM core._record_actor($3);
@@ -513,7 +513,7 @@ END;
 $$;
 
 CREATE FUNCTION core.blank(ids bigint[], actor text, note jsonb DEFAULT NULL)
-RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE targets bigint[]; result bigint[]; named bigint; carried bigint;
 BEGIN
     PERFORM core._record_actor($2);

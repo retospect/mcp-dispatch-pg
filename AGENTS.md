@@ -26,6 +26,8 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - `src/mcp_dispatch_pg/file.py`: named blob states, optimistic writes and version/prefix readers.
 - `src/mcp_dispatch_pg/link.py`: link normalization, note/removal and permission-aware hop wrappers.
 - `src/mcp_dispatch_pg/group.py`: versioned grants, group membership and inherited readability.
+- `src/mcp_dispatch_pg/read.py`: typed batch content, metadata, traversal and word-search readers.
+- `src/mcp_dispatch_pg/event.py`: module log append and recordless run cleanup.
 - `src/mcp_dispatch_pg/search.py`: cosine nearest routing and per-partition HNSW index builds.
 - `src/mcp_dispatch_pg/testing.py`: guarded Python-only test data reset.
 - `src/mcp_dispatch_pg/alias.py`: alias writers and waiting-link resolution wrappers.
@@ -59,5 +61,9 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - Shared readability and link hops go through core.readable and core.links_of, with NULL groups disabling restrictions.
 - New SQL functions use security invoker and function-local search_path=pg_catalog; nearest requires pgvector 0.8.0+.
 - Test reset requires the exact database name containing test; module schemas use their normalized module names.
-- No full-text search or module-specific tables yet.
+- Hosts read and write core content through methods only; no host SQL against core tables.
+- Batch reads reuse shared readability, materialize group members once and take only ACCESS SHARE table locks.
+- Module log lines go through core.event_put/event_remove; core writers retain their own events.
+- Word search uses the generated English tsv; hosts own fusion with nearest.
+- No module-specific tables, secrets or settings yet.
 - Do not commit, push, tag, or stash unless explicitly asked.

@@ -73,7 +73,7 @@ def test_shared_reads_and_grants_take_no_whole_table_locks_and_restore_settings(
         group_grant(grouped, group=group, actor="writer", grantee="editor", mode="read")
         assert groups_of(grouped, actor="editor") == [group]
         assert readable(grouped, ids=[id], viewer="editor", groups=[]) == [id]
-        links_of(grouped, record=id, viewer="editor", groups=[group])
+        links_of(grouped, records=[id], viewer="editor", groups=[group])
         nearest(grouped, q=[1, 0, 0], embedder="small", types=["note"], n=1, cap=0)
         assert (
             grouped.execute(

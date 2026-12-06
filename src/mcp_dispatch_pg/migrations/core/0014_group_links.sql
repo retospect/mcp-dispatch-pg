@@ -70,33 +70,39 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.readable(ids bigint[], viewer text, groups bigint[]) RETURNS bigint[]
-LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE members bigint[];
-    result bigint[];
-BEGIN
-    PERFORM core._record_ids($1);
-    members := core._group_members($3);
-    SELECT COALESCE(pg_catalog.array_agg(i.id ORDER BY i.ord), '{}'::bigint[]) INTO result
+-- Internal reads accept the already materialized group members.
+CREATE FUNCTION core._readable(ids bigint[], viewer text, members bigint[]) RETURNS bigint[]
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+    SELECT COALESCE(pg_catalog.array_agg(i.id ORDER BY i.ord), '{}'::bigint[])
     FROM pg_catalog.unnest($1) WITH ORDINALITY AS i(id, ord)
     JOIN core.record AS r ON r.id = i.id
     JOIN core.record AS present ON present.id = CASE WHEN r.version THEN r.replaced_by ELSE r.id END
     JOIN core.record AS thing ON thing.id = COALESCE(present.root, present.id)
-    WHERE $3 IS NULL OR thing.owner = $2 OR thing.id = ANY(members);
-    RETURN result;
+    WHERE $3 IS NULL OR thing.owner = $2 OR thing.id = ANY($3);
+$$;
+
+CREATE FUNCTION core.readable(ids bigint[], viewer text, groups bigint[]) RETURNS bigint[]
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+BEGIN
+    PERFORM core._record_ids($1);
+    RETURN core._readable($1, $2, core._group_members($3));
 END;
 $$;
 
-CREATE FUNCTION core.links_of(record bigint, viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL,
+CREATE FUNCTION core._links_of(records bigint[], viewer text, members bigint[],
     types text[] DEFAULT NULL, incoming boolean DEFAULT false)
-RETURNS TABLE (id bigint, type text, other bigint, other_name text, title text, note jsonb, created_at timestamptz, created_by text)
+RETURNS TABLE (record bigint, id bigint, type text, other bigint, other_name text, title text, note jsonb, created_at timestamptz, created_by text)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
+    PERFORM core._record_ids($1);
     IF $5 IS NULL THEN
         RAISE EXCEPTION 'Pass a nonnull incoming flag';
     END IF;
-    IF $4 IS NOT NULL AND (COALESCE(pg_catalog.array_ndims($4), 1) <> 1 OR pg_catalog.array_position($4, NULL) IS NOT NULL) THEN
-        RAISE EXCEPTION 'Pass a one-dimensional array of nonnull link types';
+    IF $4 IS NOT NULL AND (COALESCE(pg_catalog.array_ndims($4), 1) <> 1 OR COALESCE(pg_catalog.array_lower($4, 1), 1) <> 1) THEN
+        RAISE EXCEPTION 'Pass a one-dimensional array of nonnull link types indexed from 1';
+    END IF;
+    IF pg_catalog.array_position($4, NULL) IS NOT NULL THEN
+        RAISE EXCEPTION 'Pass nonnull link types';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.unnest($4) AS wanted(slug)
         LEFT JOIN core.link_type AS t ON t.slug = wanted.slug WHERE t.slug IS NULL) THEN
@@ -106,27 +112,36 @@ BEGIN
         WHERE t.slug = ANY($4) AND stored.inverse IS NOT NULL) THEN
         RAISE EXCEPTION 'Point a reverse link name at a stored type without an inverse';
     END IF;
-    IF NOT ($1 = ANY(core.readable(ARRAY[$1], $2, $3))) THEN
-        RETURN;
-    END IF;
     RETURN QUERY
-    WITH kinds AS MATERIALIZED (
+    WITH allowed_sources AS MATERIALIZED (
+        SELECT core._readable($1, $2, $3) AS ids
+    ), subjects AS MATERIALIZED (
+        SELECT i.id, i.ord FROM pg_catalog.unnest($1) WITH ORDINALITY AS i(id, ord)
+        CROSS JOIN allowed_sources AS a WHERE i.id = ANY(a.ids)
+    ), kinds AS MATERIALIZED (
         SELECT t.slug, COALESCE(t.inverse, t.slug) AS stored,
             $5 <> (t.inverse IS NOT NULL) AS reverse, s.symmetrical
         FROM core.link_type AS t JOIN core.link_type AS s ON s.slug = COALESCE(t.inverse, t.slug)
         WHERE ($4 IS NULL AND t.inverse IS NULL) OR t.slug = ANY($4)
     ), edges AS MATERIALIZED (
-        SELECT l.id, k.slug AS type, core.successor(CASE WHEN l.src = $1 THEN l.dst ELSE l.src END) AS other,
+        SELECT i.id AS record, i.ord, l.id, k.slug AS type, core.successor(CASE WHEN l.src = i.id THEN l.dst ELSE l.src END) AS other,
             l.dst_name AS other_name, l.note, l.created_at, l.created_by
-        FROM kinds AS k JOIN core.link AS l ON l.type = k.stored
-        WHERE (NOT k.reverse AND l.src = $1) OR (k.reverse AND l.dst = $1)
-            OR (k.symmetrical AND (l.src = $1 OR l.dst = $1))
+        FROM subjects AS i CROSS JOIN kinds AS k JOIN core.link AS l ON l.type = k.stored
+        WHERE (NOT k.reverse AND l.src = i.id) OR (k.reverse AND l.dst = i.id)
+            OR (k.symmetrical AND (l.src = i.id OR l.dst = i.id))
     ), allowed AS MATERIALIZED (
-        SELECT core.readable(COALESCE(pg_catalog.array_agg(e.other) FILTER (WHERE e.other IS NOT NULL), '{}'::bigint[]), $2, $3) AS ids FROM edges AS e
+        SELECT core._readable(COALESCE(pg_catalog.array_agg(e.other) FILTER (WHERE e.other IS NOT NULL), '{}'::bigint[]), $2, $3) AS ids FROM edges AS e
     )
-    SELECT e.id, e.type, CASE WHEN e.other = ANY(a.ids) THEN e.other END, e.other_name,
+    SELECT e.record, e.id, e.type, CASE WHEN e.other = ANY(a.ids) THEN e.other END, e.other_name,
         CASE WHEN e.other = ANY(a.ids) THEN r.title END, e.note, e.created_at, e.created_by
     FROM edges AS e CROSS JOIN allowed AS a LEFT JOIN core.record AS r ON r.id = e.other
-    ORDER BY e.id, e.type;
+    ORDER BY e.ord, e.id, e.type;
 END;
+$$;
+
+CREATE FUNCTION core.links_of(records bigint[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL,
+    types text[] DEFAULT NULL, incoming boolean DEFAULT false)
+RETURNS TABLE (record bigint, id bigint, type text, other bigint, other_name text, title text, note jsonb, created_at timestamptz, created_by text)
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+    SELECT h.* FROM core._links_of($1, $2, core._group_members($3), $4, $5) AS h;
 $$;

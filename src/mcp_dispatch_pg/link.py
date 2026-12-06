@@ -67,6 +67,7 @@ def link_remove(
 class Link:
     """A link hop, with an unreadable other end reduced to its stored name."""
 
+    record: int
     id: int
     type: str
     other: int | None
@@ -80,7 +81,7 @@ class Link:
 def links_of(
     connection: Connection[Any],
     *,
-    record: int,
+    records: Sequence[int],
     viewer: str | None = None,
     groups: Sequence[int] | None = None,
     types: Sequence[str] | None = None,
@@ -88,9 +89,9 @@ def links_of(
 ) -> list[Link]:
     """Read outgoing/incoming hops using shared readability and successor rules."""
     rows = connection.execute(
-        "SELECT id, type, other, other_name, title, note, created_at, created_by FROM core.links_of(%s, %s, %s::bigint[], %s::text[], %s)",
+        "SELECT record, id, type, other, other_name, title, note, created_at, created_by FROM core.links_of(%s::bigint[], %s, %s::bigint[], %s::text[], %s)",
         (
-            record,
+            list(records),
             viewer,
             None if groups is None else list(groups),
             None if types is None else list(types),

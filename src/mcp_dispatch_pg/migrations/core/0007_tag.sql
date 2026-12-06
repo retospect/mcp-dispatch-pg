@@ -1,6 +1,6 @@
 CREATE INDEX tagging_expires_at_idx ON core.tagging (expires_at) WHERE expires_at IS NOT NULL;
 
-CREATE FUNCTION core._tag_type() RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $$
+CREATE FUNCTION core._tag_type() RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF NOT EXISTS (SELECT 1 FROM core.type AS t WHERE t.slug = 'tag') THEN
         RAISE EXCEPTION 'Register the tag type in core.type before using tags';
@@ -9,7 +9,7 @@ END;
 $$;
 
 CREATE FUNCTION core.tag_namespace(name text, actor text, single boolean DEFAULT false)
-RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint; closed boolean;
 BEGIN
     PERFORM core._record_actor($2); PERFORM core._tag_type(); PERFORM core._content_snapshot();
@@ -40,7 +40,7 @@ END;
 $$;
 
 CREATE FUNCTION core.tag_id(name text, actor text) RETURNS bigint
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE namespace_name text; tag_title text; namespace_id bigint; subject bigint; colon integer;
 BEGIN
     PERFORM core._record_actor($2); PERFORM core._tag_type(); PERFORM core._content_snapshot();
@@ -76,7 +76,7 @@ END;
 $$;
 
 CREATE FUNCTION core._tag_info(tag bigint, live boolean DEFAULT true)
-RETURNS TABLE (namespace text, single boolean) LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS TABLE (namespace text, single boolean) LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE parent_id bigint; label text;
 BEGIN
     PERFORM core._tag_type();
@@ -103,7 +103,7 @@ $$;
 
 CREATE FUNCTION core.tag(records bigint[], tag bigint, actor text,
     expires_at timestamptz DEFAULT NULL, note jsonb DEFAULT NULL)
-RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE info record; subject bigint; result bigint[] := '{}';
 BEGIN
     PERFORM core._record_actor($3); PERFORM core._record_ids($1);
@@ -135,7 +135,7 @@ END;
 $$;
 
 CREATE FUNCTION core.untag(records bigint[], tag bigint, actor text, note jsonb DEFAULT NULL)
-RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint; result bigint[] := '{}';
 BEGIN
     PERFORM core._record_actor($3); PERFORM core._record_ids($1);
@@ -161,7 +161,7 @@ END;
 $$;
 
 CREATE FUNCTION core.tag_sweep(n integer DEFAULT 1000) RETURNS bigint
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE removed bigint;
 BEGIN
     IF $1 IS NULL OR $1 < 0 THEN RAISE EXCEPTION 'Pass a nonnegative tag sweep count'; END IF;

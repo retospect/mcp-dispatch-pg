@@ -1,5 +1,5 @@
 CREATE FUNCTION core.holder_beat(h core.holder) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF (h).host IS NULL OR (h).host = ''
        OR (h).process IS NULL OR (h).process = ''
@@ -14,7 +14,7 @@ END;
 $$;
 
 CREATE FUNCTION core.lease_dead(h core.holder, lease_until timestamptz) RETURNS boolean
-LANGUAGE sql STABLE SECURITY INVOKER AS $$
+LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     SELECT $1 IS NULL OR $2 IS NULL OR $2 <= pg_catalog.statement_timestamp()
         OR EXISTS (
             SELECT 1 FROM core.holder_seen AS seen
@@ -27,7 +27,7 @@ CREATE FUNCTION core.work_put(
     record bigint, artifact text,
     due_at timestamptz DEFAULT pg_catalog.statement_timestamp()
 ) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR $2 IS NULL OR $2 = '' OR $3 IS NULL THEN
         RAISE EXCEPTION 'Pass a record id, a nonempty artifact and a nonnull due time';
@@ -44,7 +44,7 @@ $$;
 CREATE FUNCTION core.work_claim(
     artifact text, h core.holder, n integer, lease interval
 ) RETURNS SETOF core.work
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR $1 = '' THEN
         RAISE EXCEPTION 'Pass a nonempty artifact to claim';
@@ -88,7 +88,7 @@ $$;
 CREATE FUNCTION core.work_renew(
     record bigint, artifact text, h core.holder, lease interval
 ) RETURNS boolean
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $4 IS NULL THEN
         RAISE EXCEPTION 'Pass a nonnull lease interval to renew work';
@@ -102,7 +102,7 @@ END;
 $$;
 
 CREATE FUNCTION core.work_done(record bigint, artifact text, h core.holder) RETURNS boolean
-LANGUAGE sql SECURITY INVOKER AS $$
+LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $$
     WITH removed AS (
         DELETE FROM core.work AS work
         WHERE work.record = $1 AND work.artifact = $2
@@ -115,7 +115,7 @@ $$;
 CREATE FUNCTION core.work_fail(
     record bigint, artifact text, h core.holder, error text, retry_at timestamptz
 ) RETURNS boolean
-LANGUAGE sql SECURITY INVOKER AS $$
+LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $$
     WITH changed AS (
         UPDATE core.work AS work
         SET state = CASE WHEN $5 IS NULL THEN 'failed' ELSE 'pending' END,

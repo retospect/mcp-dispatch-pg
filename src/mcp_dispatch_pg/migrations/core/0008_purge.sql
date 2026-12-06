@@ -1,5 +1,5 @@
 CREATE FUNCTION core.purge(ids bigint[], actor text) RETURNS bigint[]
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE targets bigint[] := '{}'; fresh bigint[]; result bigint[]; blocker bigint;
     edge core.link%ROWTYPE;
 BEGIN
@@ -54,7 +54,7 @@ END;
 $$;
 
 CREATE FUNCTION core.purge_retired(type text, before timestamptz, actor text, n integer DEFAULT 1000)
-RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE targets bigint[];
 BEGIN
     PERFORM core._record_actor($3);

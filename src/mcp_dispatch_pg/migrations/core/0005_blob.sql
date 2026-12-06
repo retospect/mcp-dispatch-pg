@@ -1,5 +1,5 @@
 CREATE FUNCTION core.blob_put(bytes bytea, media text) RETURNS bytea
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE key bytea;
 BEGIN
     IF $1 IS NULL THEN RAISE EXCEPTION 'Pass nonnull blob bytes'; END IF;
@@ -16,7 +16,7 @@ END;
 $$;
 
 CREATE FUNCTION core.blob_put_path(hash bytea, path text, size bigint, media text) RETURNS bytea
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR pg_catalog.octet_length($1) <> 32 THEN
         RAISE EXCEPTION 'Pass a 32-byte SHA-256 blob hash';
@@ -33,7 +33,7 @@ END;
 $$;
 
 CREATE FUNCTION core.blob_sweep(older_than interval, n integer DEFAULT 1000)
-RETURNS TABLE (hash bytea, path text) LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS TABLE (hash bytea, path text) LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE candidate core.blob%ROWTYPE;
 BEGIN
     IF $1 IS NULL OR $1 < interval '0' OR $2 IS NULL OR $2 < 0 THEN

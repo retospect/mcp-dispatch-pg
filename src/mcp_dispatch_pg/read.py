@@ -1,0 +1,349 @@
+"""Batch content reads in the caller's transaction, with shared viewer rules."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any
+
+from psycopg import Connection
+
+from .record import JSON, Data, _call, _json
+
+
+@dataclass(frozen=True)
+class Record:
+    """All columns of core.record, including retired and historical content."""
+
+    id: int
+    type: str
+    root: int | None
+    parent: int | None
+    pos: float | None
+    title: str | None
+    text: str | None
+    data: JSON
+    blob: bytes | None
+    hash: bytes
+    tokens: int | None
+    tsv: str
+    owner: str | None
+    created_at: datetime
+    created_by: str
+    edited_at: datetime | None
+    edited_by: str | None
+    retired_at: datetime | None
+    replaced_by: int | None
+    version: bool
+
+
+@dataclass(frozen=True)
+class AskedRecord:
+    """A returned record and the id under which it was requested."""
+
+    asked: int
+    record: Record
+
+
+@dataclass(frozen=True)
+class Resolved:
+    """A handle and its resolved successor id."""
+
+    handle: str
+    record: int
+
+
+@dataclass(frozen=True)
+class Tag:
+    """An unexpired direct tagging; value is the tag's core.alias.value."""
+
+    record: int
+    namespace: str
+    tag: int
+    value: str
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True)
+class Walk:
+    """A unique reachable record and the edge used to first reach it."""
+
+    record: int
+    depth: int
+    via: int | None
+    source: int | None
+
+
+@dataclass(frozen=True)
+class Body:
+    """One document row under an asked root."""
+
+    root: int
+    depth: int
+    record: Record
+
+
+@dataclass(frozen=True)
+class Search:
+    """One word-search hit, ranked within its containing thing's type."""
+
+    record: int
+    root: int
+    type: str
+    rank: float
+    headline: str
+
+
+@dataclass(frozen=True)
+class Event:
+    """One log line, with either or both a record and a module run."""
+
+    id: int
+    record: int | None
+    run: int | None
+    event: str
+    actor: str
+    at: datetime
+    payload: JSON
+
+
+@dataclass(frozen=True)
+class State:
+    """One per-record or global state value."""
+
+    record: int | None
+    key: str
+    value: JSON
+    updated_at: datetime
+
+
+def _array[T](values: Sequence[T] | None) -> list[T] | None:
+    return None if values is None else list(values)
+
+
+def get(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    follow: bool = True,
+) -> list[AskedRecord]:
+    """Get existing records in input order, optionally following replacement."""
+    rows = connection.execute(
+        "SELECT h.asked, (h.record).* FROM core.get(%s::bigint[], %s, %s::bigint[], %s) AS h",
+        (list(ids), viewer, _array(groups), follow),
+    ).fetchall()
+    return [AskedRecord(row[0], Record(*row[1:])) for row in rows]
+
+
+def resolve(
+    connection: Connection[Any],
+    *,
+    handles: Sequence[str],
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+) -> list[Resolved]:
+    """Resolve ids, type-code ids and aliases in handle input order."""
+    rows = connection.execute(
+        "SELECT handle, record FROM core.resolve(%s::text[], %s, %s::bigint[])",
+        (list(handles), viewer, _array(groups)),
+    ).fetchall()
+    return [Resolved(*row) for row in rows]
+
+
+def tags_of(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    namespaces: Sequence[str] | None = None,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+) -> list[Tag]:
+    """Read unexpired direct tags in record, namespace, value order."""
+    rows = connection.execute(
+        "SELECT record, namespace, tag, value, expires_at FROM core.tags_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
+        (list(ids), _array(namespaces), viewer, _array(groups)),
+    ).fetchall()
+    return [Tag(*row) for row in rows]
+
+
+def walk(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    types: Sequence[str],
+    depth: int,
+    incoming: bool = False,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    cap: int = 10000,
+) -> list[Walk]:
+    """Walk links breadth first, once per readable record at its least depth."""
+    rows = connection.execute(
+        "SELECT record, depth, via, source FROM core.walk(%s::bigint[], %s::text[], %s, %s, %s, %s::bigint[], %s)",
+        (list(ids), list(types), depth, incoming, viewer, _array(groups), cap),
+    ).fetchall()
+    return [Walk(*row) for row in rows]
+
+
+def body(
+    connection: Connection[Any],
+    *,
+    roots: Sequence[int],
+    types: Sequence[str] | None = None,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    retired: bool = False,
+) -> list[Body]:
+    """Read document rows depth first, ordering siblings by position then id."""
+    rows = connection.execute(
+        "SELECT h.root, h.depth, (h.record).* FROM core.body(%s::bigint[], %s::text[], %s, %s::bigint[], %s) AS h",
+        (list(roots), _array(types), viewer, _array(groups), retired),
+    ).fetchall()
+    return [Body(row[0], row[1], Record(*row[2:])) for row in rows]
+
+
+def find(
+    connection: Connection[Any],
+    *,
+    types: Sequence[str],
+    tags: Sequence[int] | None = None,
+    none_of: Sequence[int] | None = None,
+    parent: int | None = None,
+    owner: str | None = None,
+    data: Data = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    retired: bool = False,
+    order: str = "created",
+    n: int = 50,
+    skip: int = 0,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+) -> list[Record]:
+    """Find things matching every supplied filter with bounded pagination."""
+    rows = connection.execute(
+        "SELECT h.* FROM core.find(%s::text[], %s::bigint[], %s::bigint[], %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s::bigint[]) AS h",
+        (
+            list(types),
+            _array(tags),
+            _array(none_of),
+            parent,
+            owner,
+            _json(data),
+            since,
+            until,
+            retired,
+            order,
+            n,
+            skip,
+            viewer,
+            _array(groups),
+        ),
+    ).fetchall()
+    return [Record(*row) for row in rows]
+
+
+def count(
+    connection: Connection[Any],
+    *,
+    types: Sequence[str],
+    tags: Sequence[int] | None = None,
+    none_of: Sequence[int] | None = None,
+    parent: int | None = None,
+    owner: str | None = None,
+    data: Data = None,
+    since: datetime | None = None,
+    until: datetime | None = None,
+    retired: bool = False,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+) -> int:
+    """Count the same candidates as find without ordering or pagination."""
+    return int(
+        _call(
+            connection,
+            "SELECT core.count(%s::text[], %s::bigint[], %s::bigint[], %s, %s, %s, %s, %s, %s, %s, %s::bigint[])",
+            (
+                list(types),
+                _array(tags),
+                _array(none_of),
+                parent,
+                owner,
+                _json(data),
+                since,
+                until,
+                retired,
+                viewer,
+                _array(groups),
+            ),
+        )
+    )
+
+
+def search(
+    connection: Connection[Any],
+    *,
+    q: str,
+    types: Sequence[str],
+    n: int = 20,
+    tags: Sequence[int] | None = None,
+    among: Sequence[int] | None = None,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    mode: str = "web",
+) -> list[Search]:
+    """Search English words, phrases and exclusions; fuse vector hits in the host."""
+    rows = connection.execute(
+        "SELECT record, root, type, rank, headline FROM core.search(%s, %s::text[], %s, %s::bigint[], %s::bigint[], %s, %s::bigint[], %s)",
+        (q, list(types), n, _array(tags), _array(among), viewer, _array(groups), mode),
+    ).fetchall()
+    return [Search(*row) for row in rows]
+
+
+def history(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    n: int = 100,
+    before: int | None = None,
+) -> list[Event]:
+    """Read events newest first; continue below the last returned event id."""
+    rows = connection.execute(
+        "SELECT id, record, run, event, actor, at, payload FROM core.history(%s::bigint[], %s, %s::bigint[], %s, %s)",
+        (list(ids), viewer, _array(groups), n, before),
+    ).fetchall()
+    return [Event(*row) for row in rows]
+
+
+def versions(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+) -> list[AskedRecord]:
+    """Read version rows newest first for each asked id in input order."""
+    rows = connection.execute(
+        "SELECT h.asked, (h.record).* FROM core.versions(%s::bigint[], %s, %s::bigint[]) AS h",
+        (list(ids), viewer, _array(groups)),
+    ).fetchall()
+    return [AskedRecord(row[0], Record(*row[1:])) for row in rows]
+
+
+def state_of(
+    connection: Connection[Any],
+    *,
+    records: Sequence[int | None],
+    keys: Sequence[str] | None = None,
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+) -> list[State]:
+    """Read state rows; a None record asks for unrestricted global state."""
+    rows = connection.execute(
+        "SELECT record, key, value, updated_at FROM core.state_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
+        (list(records), _array(keys), viewer, _array(groups)),
+    ).fetchall()
+    return [State(*row) for row in rows]

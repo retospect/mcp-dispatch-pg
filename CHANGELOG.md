@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- Add batch record retrieval, typed handle resolution, direct tag/state readers and document bodies.
+- Add bounded breadth-first link walks and batch link hops sharing one group-membership read.
+- Add thing filters and counts using one statement builder, paged event history and version reads.
+- Add English web/plain word search with ranked headlines and nearest-compatible candidate filters.
+- Add module event append and recordless run cleanup, preserving core writers' own log lines.
+- Pin earlier functions to pg_catalog and add catalog, visibility, ordering and refusal tests.
+- Add typed read/event wrappers and document the method-only host content interface.
+
 - Add versioned group grants, indexed actor groups and inherited batch readability.
 - Add per-type exact/iterative cosine search, restrictive tag filters and cross-type merging.
 - Add reusable per-partition/embedder HNSW indexes and exact fallback for underfilled walks.

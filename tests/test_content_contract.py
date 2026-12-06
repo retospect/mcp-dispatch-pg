@@ -126,7 +126,7 @@ def test_all_new_functions_are_volatile_security_invokers_and_install_no_trigger
     ).fetchall()
     assert len(rows) == len(WRITERS)
     assert all(
-        not definer and volatility == "v" and config is None
+        not definer and volatility == "v" and config == ["search_path=pg_catalog"]
         for _, definer, volatility, config in rows
     )
     assert (

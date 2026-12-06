@@ -2,7 +2,7 @@ CREATE INDEX link_dst_name_idx ON core.link (dst_name) WHERE dst_name IS NOT NUL
 
 -- Row and advisory locks cannot refresh a REPEATABLE READ snapshot.
 CREATE FUNCTION core._content_snapshot() RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF pg_catalog.current_setting('transaction_isolation') = 'repeatable read' THEN
         RAISE EXCEPTION 'Use READ COMMITTED or SERIALIZABLE for link puts and name writers; retry serialization failures';
@@ -13,7 +13,7 @@ $$;
 -- Cross-row inverse chains cannot be expressed by a CHECK without a trigger.
 -- Validate them at use; registry rows are expected to be configured before use.
 CREATE FUNCTION core._link_type_lock(type text) RETURNS core.link_type
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE kind core.link_type%ROWTYPE;
 BEGIN
     SELECT t.* INTO kind FROM core.link_type AS t WHERE t.slug = $1;
@@ -34,7 +34,7 @@ $$;
 
 -- Serialize source invariants without serializing unrelated links to one target.
 CREATE FUNCTION core._link_records(src bigint, dst bigint) RETURNS void
-LANGUAGE plpgsql SECURITY INVOKER AS $$
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE endpoint bigint;
 BEGIN
     FOR endpoint IN SELECT r.id FROM core.record AS r WHERE r.id IN ($1, $2) ORDER BY r.id LOOP
@@ -48,7 +48,7 @@ END;
 $$;
 
 CREATE FUNCTION core._link_check(src bigint, type text, dst bigint, ignored bigint DEFAULT NULL)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE kind core.link_type%ROWTYPE; source_type text; target_type text;
 BEGIN
     SELECT t.* INTO kind FROM core.link_type AS t WHERE t.slug = $2;
@@ -76,7 +76,7 @@ END;
 $$;
 
 CREATE FUNCTION core._link_event(link core.link, subject bigint, actor text, note jsonb)
-RETURNS void LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM core._record_event($2, 'unlink', $3, $4, pg_catalog.jsonb_build_object(
         'id', ($1).id, 'type', ($1).type, 'src', ($1).src, 'dst', ($1).dst,
@@ -86,7 +86,7 @@ END;
 $$;
 
 CREATE FUNCTION core.link_remove(ids bigint[], actor text, note jsonb DEFAULT NULL)
-RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE edge core.link%ROWTYPE; result bigint[] := '{}';
 BEGIN
     PERFORM core._record_actor($2); PERFORM core._record_ids($1);
@@ -110,7 +110,7 @@ $$;
 
 CREATE FUNCTION core.link_put(src bigint, type text, actor text, dst bigint DEFAULT NULL,
     dst_name text DEFAULT NULL, note jsonb DEFAULT NULL, pin boolean DEFAULT false)
-RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE kind core.link_type%ROWTYPE; source bigint := $1; target bigint := $4;
     name text := $5; swap bigint; is_inverse boolean; existing bigint; previous bigint[]; pinned bytea;
 BEGIN
@@ -165,7 +165,7 @@ END;
 $$;
 
 CREATE FUNCTION core.link_note(id bigint, actor text, note jsonb DEFAULT NULL, merge jsonb DEFAULT NULL)
-RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE old jsonb; fresh jsonb;
 BEGIN
     PERFORM core._record_actor($2);
@@ -184,7 +184,7 @@ END;
 $$;
 
 CREATE FUNCTION core.alias_put(scheme text, value text, record bigint, actor text, move boolean DEFAULT false)
-RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE prior bigint; edge core.link%ROWTYPE; kind core.link_type%ROWTYPE;
     source bigint; target bigint; swap bigint; blocked bigint := 0; full_name text;
 BEGIN
@@ -236,7 +236,7 @@ END;
 $$;
 
 CREATE FUNCTION core.alias_remove(scheme text, value text, actor text)
-RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER AS $$
+RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint;
 BEGIN
     PERFORM core._record_actor($3); PERFORM core._content_snapshot();

@@ -2,7 +2,7 @@
 
 Postgres connections, checksummed migrations per module, and the `core` content
 schema, record writers and derived-work queue. Python 3.12+, psycopg 3,
-PostgreSQL with pgvector. No ORM. Full-text search, secrets and settings are not implemented yet.
+PostgreSQL with pgvector. No ORM. Secrets and settings are not implemented yet.
 
 Install with `pip install mcp-dispatch-pg`. Set `MCP_DISPATCH_PG_URL` in the
 environment, then run:
@@ -819,12 +819,140 @@ end of its transaction. Reads continue. The function neither commits nor builds
 concurrently. Building on the shared partition affects all its types. If a type
 is later promoted, build its dedicated partition's vector index after promotion.
 
-## Reading link hops
+## Reading
+
+A host reads and writes content through methods only: host code writes no SQL
+against the tables of `core`. The SQL and Python verbs have the same names.
+`mcp_dispatch_pg.read` supplies thin, typed wrappers for the batch reads below;
+`links_of` stays in `mcp_dispatch_pg.link`. Pass the connection first and every
+other Python argument by keyword. Wrappers send one statement for the entire
+batch, return lists of frozen dataclasses (or an integer for `count`), and own
+neither a transaction nor a retry loop. `get` and `versions` return `AskedRecord`
+objects with `asked` and a full `Record`; `body` returns `Body(root, depth, record)`.
+No psycopg composite registration is needed.
+
+All these reads are stable security invokers with function-local
+`search_path=pg_catalog`. They take no row or advisory locks, and only ordinary
+ACCESS SHARE table locks. Each reads the supplied groups' members once per call.
+Every read accepts `viewer=NULL, groups=NULL`: NULL groups disables restrictions;
+otherwise the owner or a supplied group's membership permits the containing
+thing, including the current thing for a version. Unreadable records are absent.
+Missing ids are absent too. Arrays are nonnull, one-dimensional, one-based and
+contain no NULLs, except optional filters and `state_of` as described below.
+Empty batches return no rows. NULL optional arrays disable their filter; empty
+filters match nothing, except `tags` and `none_of`, which add no condition.
+Types must be registered; unknown types are refused.
 
 ```text
-core.links_of(record bigint, viewer text=NULL, groups bigint[]=NULL,
+core.get(ids bigint[], viewer text=NULL, groups bigint[]=NULL, follow boolean=true)
+    -> table(asked bigint, record core.record)
+core.resolve(handles text[], viewer text=NULL, groups bigint[]=NULL)
+    -> table(handle text, record bigint)
+core.tags_of(ids bigint[], namespaces text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
+    -> table(record bigint, namespace text, tag bigint, value text, expires_at timestamptz)
+core.walk(ids bigint[], types text[], depth integer, incoming boolean=false,
+          viewer text=NULL, groups bigint[]=NULL, cap integer=10000)
+    -> setof core.walk_result(record bigint, depth integer, via bigint, source bigint)
+core.body(roots bigint[], types text[]=NULL, viewer text=NULL, groups bigint[]=NULL,
+          retired boolean=false) -> table(root bigint, depth integer, record core.record)
+core.find(types text[], tags bigint[]=NULL, none_of bigint[]=NULL, parent bigint=NULL,
+          owner text=NULL, data jsonb=NULL, since timestamptz=NULL, until timestamptz=NULL,
+          retired boolean=false, "order" text='created', n integer=50, skip integer=0,
+          viewer text=NULL, groups bigint[]=NULL) -> setof core.record
+core.count(types text[], tags bigint[]=NULL, none_of bigint[]=NULL, parent bigint=NULL,
+           owner text=NULL, data jsonb=NULL, since timestamptz=NULL, until timestamptz=NULL,
+           retired boolean=false, viewer text=NULL, groups bigint[]=NULL) -> bigint
+core.search(q text, types text[], n integer=20, tags bigint[]=NULL, among bigint[]=NULL,
+            viewer text=NULL, groups bigint[]=NULL, mode text='web')
+    -> table(record bigint, root bigint, type text, rank real, headline text)
+core.history(ids bigint[], viewer text=NULL, groups bigint[]=NULL, n integer=100,
+             before bigint=NULL) -> setof core.event
+core.versions(ids bigint[], viewer text=NULL, groups bigint[]=NULL)
+    -> table(asked bigint, record core.record)
+core.state_of(records bigint[], keys text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
+    -> setof core.state
+```
+
+`get` preserves input order and duplicates. With `follow=true`, it uses the
+one-hop `successor` and checks permission on the returned row; `asked` remains
+the input id. With false it returns that row itself, including retired and
+version rows. `successor` leaves version rows unchanged even with follow enabled.
+
+`resolve` preserves input order and duplicates and follows `successor` for each
+resolved handle. Digits denote an id (leading zeros are accepted); a registered
+type code immediately followed by digits also requires the returned record's
+type or its thing's current type to match. Digits alone take precedence; if codes
+offer several parses the longest matching code wins. A `scheme:value` handle
+uses `core.alias`, splitting only at the first colon. Invalid, missing or
+out-of-range handles return no row. A host with other handle forms resolves
+them before calling.
+
+`tags_of` reads direct taggings only, without inheritance from the thing. It
+omits expirations at or before statement time even before a sweep. `value` comes
+from **core.alias.value**, the canonical `tag` alias written by `tag_id`, including
+the namespace prefix; the tag record's `title` alone omits that prefix. If the
+canonical alias was removed, value is reconstructed from namespace and title. An
+unprefixed tag has namespace `''`. Results sort by record, namespace, value;
+duplicate ids do not duplicate taggings.
+
+`walk` follows link types, inverse names and symmetrical edges just as `links_of`
+does, including following successor ends. Starts also follow successor and are
+deduplicated in input order. Starts have depth 0 and NULL via/source. Further
+levels sort by record id, each record appearing only at its smallest depth;
+when several edges reach it at that depth, the smallest link id, then source id,
+wins. Unreadable ends are neither returned nor traversed, unresolved names are
+not traversed, and cycles stop. Depth must be 0–64 and the cap nonnegative; all
+reached records, including starts, count against it. Exceeding it raises an error
+naming the cap, without a partial result. NULL link types selects all stored
+types. The named result type permits `depth` to name both input and output.
+
+`body` returns pieces whose `root` is an asked thing, excluding the thing itself
+and all version rows. Roots retain input order and duplicates. Rows are depth
+first, siblings by position then id, NULL positions last, with direct pieces at
+depth 1. Retired rows and everything under them are omitted unless `retired=true`;
+a retired root is omitted too. A type filter affects output, not traversal, so
+a matching descendant can be returned through an ancestor of another type.
+Missing roots and inputs that are pieces or versions have no body.
+
+`find` and `count` select things only (`root IS NULL`), with no versions. Every
+filter is conjunctive: every `tags` tag must be carried directly, no `none_of`
+tag may be carried, `parent` means direct parent, owner is exact, `data` uses JSON
+containment, and `since`/`until` are inclusive bounds on creation time. NULL scalar
+filters impose no condition. Expired unswept tags still count for these filters,
+as with nearest. `retired=true` includes retired things as well as live ones.
+Both functions use one parameterized statement builder for the same candidates.
+Orders are `created`, `-created`, `edited`, `-edited`, `title`, `pos`; a minus means
+oldest first, otherwise time sorts newest first. Unedited rows use creation time
+for edited order. Time ties follow id in the same direction; title/position sort
+ascending, NULLs last, then id ascending. Other orders are refused with the list.
+`n` must be 1–1000 and `skip` nonnegative. SQL named calls quote `"order"`;
+Python uses `order=`. Count ignores order and pagination.
+
+`search` uses the generated `tsv` column's English configuration. Web mode accepts
+quoted phrases, minus exclusions and OR; plain mode treats input as plain words.
+Unknown modes are refused and an empty parsed query returns no hits. Candidates
+are live non-version records and things, with the thing's type in `types`, every
+requested tag on either the record or its thing, the record id in `among` when
+supplied, and a readable thing. Expired unswept tags still count. Results sort by
+`ts_rank_cd` descending then record id, with `n` from 1–1000. English `ts_headline`
+uses title plus text and runs only for returned rows; it returns PostgreSQL's
+highlight markup, which hosts must escape or sanitize for their display.
+A host fuses word-search results with `core.nearest` itself.
+
+`history` reads events of the exact asked ids, including retired records, newest
+id first. `n` is 1–1000 for the whole batch; `before` is an exclusive event id for
+continuation. Duplicate ids do not repeat events. `versions` returns only version
+rows whose `replaced_by` is an asked id, newest version id first for each asked id
+in input order, including repeated asked ids. Non-version replacement predecessors
+are excluded. `state_of` permits NULL elements to request global state without a
+permission check on any record; record ids select exact rows, including retired
+and historical ids. It filters keys exactly, deduplicates ids, and sorts global
+rows first, then record id and key.
+
+```text
+core.links_of(records bigint[], viewer text=NULL, groups bigint[]=NULL,
               types text[]=NULL, incoming boolean=false)
-    -> table(id bigint, type text, other bigint, other_name text, title text,
+    -> table(record bigint, id bigint, type text, other bigint, other_name text, title text,
              note jsonb, created_at timestamptz, created_by text)
 ```
 
@@ -842,9 +970,27 @@ The other end follows `successor` before checking readability and looking up its
 title. An unreadable end has NULL `other` and `title`. `other_name` is the stored
 `dst_name` when present, otherwise NULL; resolved links do not invent a name from
 an alias. Unresolved names remain visible. Notes, creation metadata and link ids
-are returned as stored. Results order by link id and returned type. This stable
-invoker uses the same group rules, runs with `search_path=pg_catalog`, and takes
+are returned as stored. Results retain source input order (including duplicates),
+then order by link id and returned type. The first result column is the asked
+source id. This stable invoker uses the same group rules, runs with `search_path=pg_catalog`, and takes
 no row, advisory or whole-table lock.
+
+`mcp_dispatch_pg.event` exposes the module log writers:
+
+```text
+core.event_put(event text, actor text, payload jsonb=NULL, record bigint=NULL,
+               run bigint=NULL) -> bigint
+core.event_remove(run bigint) -> bigint
+```
+
+`event_put` requires a registered actor, a nonempty event name, and at least one
+of record or run. It stores the payload unchanged with statement time and returns
+the new id; a supplied record must exist. `event_remove` requires a nonnull run,
+removes only its lines without a record, and returns their count. Lines carrying
+a record keep all their fields, including run. Runs are module-owned numbers,
+without a core run registry. These are volatile invokers with the same local
+search path and caller transaction. The writers of `core` go on writing their
+own log lines; module events supplement them.
 
 ## Resetting test data
 
