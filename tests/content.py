@@ -1,6 +1,13 @@
 """Small readers shared by the content writer tests."""
 
+from psycopg.conninfo import make_conninfo
+
 from mcp_dispatch_pg.record import put
+
+
+def address_of(connection) -> str:
+    """The address of a second connection to the same database, same options."""
+    return make_conninfo(connection.info.dsn, password=connection.info.password)
 
 
 def new(connection, **kwargs):

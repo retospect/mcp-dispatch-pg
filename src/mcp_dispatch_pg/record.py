@@ -337,3 +337,8 @@ def purge_retired(
             (type, before, actor, n),
         )
     )
+
+
+def successor(connection: Connection[Any], *, id: int) -> int:
+    """Follow one replacement hop for a non-version row, otherwise return id."""
+    return int(_call(connection, "SELECT core.successor(%s)", (id,)))

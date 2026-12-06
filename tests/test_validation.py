@@ -12,6 +12,12 @@ from mcp_dispatch_pg import MigrationError, Module, Runner
 from mcp_dispatch_pg.cli import main
 from mcp_dispatch_pg.migrate import _check_sql, _read
 
+CORE_VERSIONS = sorted(
+    int(path.name[:4])
+    for path in Runner().modules[0].directory.iterdir()
+    if path.name.endswith(".sql")
+)
+
 
 def test_the_version_and_typed_sql_resources_are_shipped():
     root = Path(__file__).parents[1]
@@ -20,7 +26,7 @@ def test_the_version_and_typed_sql_resources_are_shipped():
     assert (
         importlib.metadata.version("mcp-dispatch-pg") == project["project"]["version"]
     )
-    assert [m.version for m in _read(Runner().modules[0])] == [1, 2, 3, 4, 5, 6, 7, 8]
+    assert [m.version for m in _read(Runner().modules[0])] == CORE_VERSIONS
 
 
 @pytest.mark.parametrize("name", ["pg_private", "Bad", "", "x" * 64])

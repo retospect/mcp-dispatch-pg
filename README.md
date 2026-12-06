@@ -51,7 +51,7 @@ host/process pair for each concurrently running process. Claims sharing that pai
 can wait on the heartbeat upsert even though work row locks are skipped.
 
 Embedding partitions use the containing thing's type. Their physical primary key
-includes `type`; future writers must supply the canonical root/type and preserve
+includes `type`; `embedding_put` supplies the canonical root/type and preserves
 logical `(record, embedder, part)` uniqueness across partitions. A generated `dim`
 and a foreign key to the embedder enforce vector length without triggers.
 
@@ -112,7 +112,7 @@ core.blank(ids bigint[], actor text, note jsonb=?) -> bigint[]
 ```
 
 `record_hash` is immutable. The nine writers and their implementation helpers
-are volatile PL/pgSQL functions. Helpers beginning `_record_` do not write
+are volatile invoker functions. Helpers beginning `_record_` do not write
 `core.record` and are implementation details.
 
 - `put` inserts one live, non-version row and returns its generated id. `tokens`
@@ -121,7 +121,8 @@ are volatile PL/pgSQL functions. Helpers beginning `_record_` do not write
   root is NULL. Do not repeat the root as parent. If the new type has `parents`,
   the parent (otherwise root) must have one of those types; an empty list allows
   no placements. A type without a `parents` restriction may stand alone.
-  Each distinct artifact in the type's `derive` is enqueued through `work_put`.
+  Each distinct immediate artifact in the type's `derive` is enqueued through
+  `work_put`; entries with prerequisites wait for their artifact writer.
 - `edit` locks an existing live row and returns whether its hash changed.
   NULL leaves a content field unchanged; `clear` accepts `title`, `text`, `data`
   and `blob`. Supplying a field and clearing it in the same call is an error.
@@ -459,3 +460,147 @@ serializes a namespace and a full tag name so concurrent creators return one id
 without an orphan record. Independent namespace operations can still proceed.
 Multi-record operations and nested type/name locks can deadlock with other work;
 PostgreSQL aborts one transaction and callers decide whether to retry.
+
+## Derived rows and dependent work
+
+`mcp_dispatch_pg.derived` exposes the following invoker functions. Pass the
+connection first and the other Python arguments by keyword. A vector is a
+sequence of floats; no vector adapter dependency is needed.
+
+```text
+core.summary_put(record bigint, kind text, text text, of_hash bytea, actor text) -> boolean
+core.keyword_put(record bigint, terms text[], numbers numeric[], of_hash bytea) -> boolean
+core.embedding_put(record bigint, embedder text, part text, vector public.vector, of_hash bytea) -> boolean
+```
+
+Each locks the source record `FOR SHARE` (an edit waits; two derived writers do not), checks that it is live, not a version,
+and still has `of_hash`, then upserts. A missing, retired, version or hash-mismatched
+record returns false without writing, including no dependent work. Invalid payloads
+are checked after the source guard. Accepted writes return true even if the derived
+value is unchanged. Summaries require a registered actor, nonempty kind and nonnull
+text; their creation time and maker are refreshed. Keyword arrays must be nonnull;
+their shape, lengths and element values are left to the producer. Embedding parts
+must be nonempty and the embedder registered; dimension errors name the expected
+and supplied lengths. The containing thing supplies the embedding type/root, or
+the record itself when it is a thing. A prior copy of the logical key under another
+type is removed before upserting into the appropriate partition.
+
+Embeddings first share-lock the containing thing, then update-lock the source,
+then share-lock the embedder definition. Thing retypes wait for that share lock;
+if the source changes root while the writer waits, the call asks the caller to
+reread and retry. This prevents a concurrent thing retype from leaving a vector
+under the old type. Other derived writers lock only the source before upserting.
+All writes and locks belong to the caller's transaction; concurrent edits wait,
+and a derived writer waiting behind an edit checks the newly committed hash.
+There are no derived events. Retire, blank and purge own removal.
+
+A type's `derive` accepts immediate artifacts such as `vector`, and dependencies
+such as `keyword@vector`. Put, edit and restore enqueue immediate artifacts.
+Successful summary, keyword and vector writes enqueue the left side of every
+entry whose right side is respectively `summary`, `keyword` or `vector`, through
+`work_put`. Entries are deduplicated and processed in lexical order. Every used
+entry is validated: NULL, empty sides and multiple `@` characters are refused
+with the offending entry quoted. Cycles, self-dependencies and unknown artifact
+names are allowed; configure a useful pipeline before running workers. Completing
+a derived write does not finish the worker's own claim; call `work_done` separately.
+
+## State and attention
+
+```text
+core.state_put(key text, value jsonb, record bigint=NULL) -> boolean
+core.state_remove(key text, record bigint=NULL) -> boolean
+core.attend(records bigint[], what text) -> void
+```
+
+The wrappers live in `mcp_dispatch_pg.state` and `mcp_dispatch_pg.attention`.
+State keys require a module prefix, for example `pipeline.cursor`. A NULL record
+selects global state, with one row per key. A put returns false for equal JSON
+and preserves `updated_at`; removal reports whether a row existed. SQL NULL
+values are refused; pass `Jsonb(None)` to store JSON null. Record state accepts
+retired and version records; missing records fail their foreign key. State writes
+lock only their state row (plus ordinary foreign-key key-share locks on insert).
+Neither state operation has an actor, event or hash guard.
+
+Attention accepts `read`, `seen`, `dreamt`, `watched` or `recalled`. One upsert
+statement takes distinct ids in increasing order, creating rows and stamping only
+that column with statement time. `read` also increments `reads` once per distinct
+id per call. Other stamps and the count are preserved. Retired and version records
+are accepted; missing records fail the entire batch. Arrays use the record batch
+contract and empty arrays do nothing. Attention rows are locked by the upsert;
+there are no events. Ordered batches avoid deadlocks with each other, though a
+caller holding other locks can still introduce a cycle.
+
+## Sibling positions
+
+```text
+core.pos_after(root bigint, parent bigint, after bigint) -> double precision
+core.pos_last(root bigint, parent bigint) -> double precision
+```
+
+Use `mcp_dispatch_pg.position` in a **READ COMMITTED** transaction. Pass the result
+to `put` or `move` in that same transaction before allocating again. An allocation
+without placement reserves no persistent slot. All concurrent placements in an
+ordered group must follow this protocol. Read siblings by `(pos, id)` with NULLs
+last. A group has the same root and parent, treating NULLs as equal. Versions are
+excluded; retired rows retain their place. Standalone things with neither root
+nor parent are refused. Roots and parents must be live and non-version, and the
+parent must belong to the root (a thing parent when root is NULL).
+
+`pos_after` returns a midpoint, one more at the end, one less before the first,
+or 1 for an empty group. Its `after` must be a non-version sibling. `pos_last`
+appends. When a double cannot separate neighbours, the whole group is ranked
+1, 2, 3, … in its current order and the position is recomputed. NULL, nonfinite
+and equal adjacent positions are repaired this way too.
+Only `pos` changes, with no history, events, content timestamps or work.
+
+Each group holds a transaction advisory lock until commit/rollback. Parent groups
+encode the full parent id as a two-integer advisory key; groups directly under a
+root use that root id in the separate bigint advisory key space. Different parents
+of one root have distinct keys and do not wait for each other's allocations or
+placements. Allocations share-lock their root/parent just as put does, so container
+edits/retirement can wait. Only renumbering update-locks the sibling rows, in id
+order. Normal allocations take no sibling row locks. Direct puts/moves that do not
+use these helpers do not participate in allocation serialization. Fixed transaction
+snapshots are refused because a waiter must see the previous caller's placement.
+If a sibling being renumbered is itself another group's parent, its update lock
+can wait for that group's placement share lock. Existing put/move container locks
+are retained so retirement cannot overtake a placement.
+
+## Anchors and replacement reads
+
+```text
+core.anchor_text(record bigint, piece bigint, char_start integer, char_end integer,
+                 quote text, fingerprint text, note text=NULL) -> bigint
+core.anchor_code(repo text, symbol_path text, line_start integer, line_end integer,
+                 quote text, fingerprint text, note text=NULL) -> bigint
+core.anchor_part(record bigint, part_kind text, selector text, quote text,
+                 fingerprint text, note text=NULL) -> bigint
+core.anchor_resolve(id bigint, resolved jsonb) -> boolean
+core.anchor_remove(ids bigint[]) -> bigint[]
+core.successor(id bigint) -> bigint
+```
+
+The anchor wrappers are in `mcp_dispatch_pg.anchor`; `successor` is in
+`mcp_dispatch_pg.record`. Inserts require the target's table position fields, a
+nonempty quote and fingerprint, and fill statement-time `observed_at`, `resolved`
+and `resolved_at`. Initial resolution is `state=ok`, `method=fingerprint`, with
+`piece/char_start/char_end`, `symbol_path/line_start/line_end`, or `selector` from
+the observation. Text ranges are zero-based, end-exclusive; code lines start at 1
+and include both ends. Supplied observations are trusted: the functions do not
+search text, verify quote/range agreement, check piece membership or restrict
+part kinds beyond the table check. Existing retired/version targets are permitted.
+
+Resolution requires a JSON object with a `state` member; the resolver owns its
+state vocabulary, method and position validation. Every successful resolve returns
+true and refreshes the time, including equal JSON; missing ids are errors. It
+changes neither the observation nor its note/time. Removal validates all ids,
+locks anchors in id order and returns distinct ids in first input order; an empty
+batch returns an empty array. No anchor function emits an event. Inserts take only
+ordinary insert and foreign-key locks; resolve locks the anchor row, and removal
+update-locks its anchors. Observation immutability is the writer contract, with
+no trigger or separate resolution table.
+
+Replacement leaves links and aliases pointing at their written ids. Readers call
+`successor` to follow `replaced_by` one hop on a non-version record. It is stable,
+takes no row lock, and returns the input for live rows, retired rows without a
+successor, versions and missing ids (SQL NULL remains NULL).

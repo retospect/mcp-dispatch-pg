@@ -26,6 +26,11 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - `src/mcp_dispatch_pg/link.py`: link normalization, note and removal wrappers.
 - `src/mcp_dispatch_pg/alias.py`: alias writers and waiting-link resolution wrappers.
 - `src/mcp_dispatch_pg/tag.py`: tag identities, namespace policy, tagging and expiry wrappers.
+- `src/mcp_dispatch_pg/derived.py`: hash-guarded summaries, keywords, vectors and dependent work.
+- `src/mcp_dispatch_pg/state.py`: per-record and global JSON state.
+- `src/mcp_dispatch_pg/attention.py`: ordered batch attention stamps.
+- `src/mcp_dispatch_pg/position.py`: transaction-scoped sibling position allocation.
+- `src/mcp_dispatch_pg/anchor.py`: immutable observations and current resolutions.
 - `src/mcp_dispatch_pg/migrate.py`: registration, ordering, checksums, ledger, locking.
 - `src/mcp_dispatch_pg/cli.py`: migrate/status, with addresses read from the environment.
 - `src/mcp_dispatch_pg/migrations/core/`: SQL shipped in the wheel.
@@ -42,5 +47,7 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - Queue changes go through core.work_put/claim/renew/done/fail; wrappers own no transaction or retry loop.
 - Record changes go through core.put/edit/patch/move/retire/restore/replace/commit/blank/purge/purge_retired.
 - Blob, link, alias and tagging changes go only through their core.blob_*, core.link_*, core.alias_* and core.tag* / core.untag functions; no other caller writes those tables.
+- Derived, state, attention and anchor changes go through core.summary_put/keyword_put/embedding_put, core.state_put/state_remove, core.attend and core.anchor_* only.
+- Allocate sibling positions through core.pos_after/pos_last and place the row in the same READ COMMITTED transaction.
 - No search or module-specific tables yet.
 - Do not commit, push, tag, or stash unless explicitly asked.

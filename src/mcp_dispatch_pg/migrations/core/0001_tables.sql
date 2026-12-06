@@ -264,6 +264,8 @@ CREATE TABLE core.anchor (
     line_end integer,
     part_kind text,
     selector text,
+    resolved jsonb,
+    resolved_at timestamptz,
     CONSTRAINT anchor_one_position CHECK (
         (target_type = 'text' AND record IS NOT NULL AND piece IS NOT NULL
          AND char_start IS NOT NULL AND char_end IS NOT NULL

@@ -2,6 +2,13 @@
 
 ## 0.1.0.dev0
 
+- Add hash-guarded summary, keyword and embedding writers with prerequisite work routing.
+- Add state upsert/removal and ordered batch attention stamps.
+- Add sibling position allocation with group serialization and quiet renumbering.
+- Add anchor observations, initial/current resolutions and removal without triggers.
+- Add a stable one-hop successor reader and typed wrappers for the new functions.
+- Add isolated behavior and concurrency tests; migration expectations follow shipped files.
+
 - Add immutable byte/path blobs and reference-aware collection; working commits use the blob writer.
 - Add type-gated physical purge with core cleanup and surviving link-removal events.
 - Add normalized links, inverse names, single targets, cycle serialization and mandatory removal receipts.

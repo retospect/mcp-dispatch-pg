@@ -33,11 +33,16 @@ def database() -> Iterator[str]:
 
 
 @pytest.fixture
-def content(database):
+def address(database) -> str:
+    """The test database, with pg_catalog as the complete search path."""
+    return make_conninfo(database, options="-csearch_path=pg_catalog")
+
+
+@pytest.fixture
+def content(address):
     """All content writers run with pg_catalog as the complete search path."""
     from mcp_dispatch_pg import Runner
 
-    address = make_conninfo(database, options="-csearch_path=pg_catalog")
     Runner().migrate(address)
     with psycopg.connect(address, autocommit=True) as connection:
         connection.execute(

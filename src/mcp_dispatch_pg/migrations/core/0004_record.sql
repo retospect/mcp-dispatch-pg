@@ -98,7 +98,7 @@ BEGIN
         SELECT DISTINCT d.artifact FROM core.record AS r
         JOIN core.type AS t ON t.slug = r.type
         CROSS JOIN LATERAL pg_catalog.unnest(t.derive) AS d(artifact)
-        WHERE r.id = $1 ORDER BY d.artifact
+        WHERE r.id = $1 AND pg_catalog.strpos(d.artifact, '@') = 0 ORDER BY d.artifact
     LOOP
         PERFORM core.work_put($1, artifact);
     END LOOP;
