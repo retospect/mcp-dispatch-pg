@@ -40,6 +40,7 @@ CREATE TABLE core.type (
     code text NOT NULL UNIQUE,
     module text NOT NULL,
     history boolean NOT NULL DEFAULT false,
+    purge boolean NOT NULL DEFAULT false,
     fields jsonb,
     derive text[] NOT NULL DEFAULT '{}',
     parents text[]

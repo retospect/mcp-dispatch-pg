@@ -30,3 +30,35 @@ def database() -> Iterator[str]:
             admin.execute(
                 sql.SQL("DROP DATABASE {} WITH (FORCE)").format(sql.Identifier(name))
             )
+
+
+@pytest.fixture
+def content(database):
+    """All content writers run with pg_catalog as the complete search path."""
+    from mcp_dispatch_pg import Runner
+
+    address = make_conninfo(database, options="-csearch_path=pg_catalog")
+    Runner().migrate(address)
+    with psycopg.connect(address, autocommit=True) as connection:
+        connection.execute(
+            "INSERT INTO core.actor (slug) VALUES ('writer'), ('editor')"
+        )
+        connection.execute("""
+            INSERT INTO core.type (slug, code, module, history, purge, derive) VALUES
+            ('note', 'nt', 'test', true, false, ARRAY['summary']),
+            ('piece', 'pc', 'test', true, false, '{}'),
+            ('cache', 'ca', 'test', true, true, ARRAY['summary']),
+            ('tag', 'tg', 'test', false, false, '{}')
+        """)
+        connection.execute("""
+            INSERT INTO core.link_type (slug, symmetrical, single, acyclic, src_types, dst_types) VALUES
+            ('cites', false, false, false, NULL, NULL),
+            ('friend', true, false, false, NULL, NULL),
+            ('choice', false, true, false, NULL, NULL),
+            ('tree', false, false, true, NULL, NULL),
+            ('typed', false, false, false, ARRAY['note'], ARRAY['cache'])
+        """)
+        connection.execute(
+            "INSERT INTO core.link_type (slug, inverse) VALUES ('cited-by', 'cites')"
+        )
+        yield connection

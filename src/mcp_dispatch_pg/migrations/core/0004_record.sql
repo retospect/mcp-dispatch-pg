@@ -494,13 +494,7 @@ BEGIN
         RAISE EXCEPTION 'Open the working copy with the full 32-byte record hash';
     END IF;
     IF draft.bytes IS NOT NULL THEN
-        blob_hash := pg_catalog.sha256(draft.bytes);
-        IF NOT EXISTS (SELECT 1 FROM core.blob AS b WHERE b.hash = blob_hash) THEN
-            IF $4 IS NULL OR $4 = '' THEN RAISE EXCEPTION 'Pass media when committing new blob bytes'; END IF;
-            INSERT INTO core.blob (hash, bytes, size, media, created_at)
-            VALUES (blob_hash, draft.bytes, pg_catalog.octet_length(draft.bytes), $4, pg_catalog.statement_timestamp())
-            ON CONFLICT (hash) DO NOTHING;
-        END IF;
+        blob_hash := core.blob_put(draft.bytes, $4);
     END IF;
     IF draft.title IS NULL THEN clears := pg_catalog.array_append(clears, 'title'); END IF;
     IF draft.text IS NULL THEN clears := pg_catalog.array_append(clears, 'text'); END IF;

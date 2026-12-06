@@ -2,6 +2,13 @@
 
 ## 0.1.0.dev0
 
+- Add immutable byte/path blobs and reference-aware collection; working commits use the blob writer.
+- Add type-gated physical purge with core cleanup and surviving link-removal events.
+- Add normalized links, inverse names, single targets, cycle serialization and mandatory removal receipts.
+- Add alias registration, explicit moves and safe waiting-link resolution.
+- Add tag identities, open/closed namespaces, quiet batch tagging and expiry collection.
+- Add typed wrappers and isolated database behavior and concurrency tests for these writers.
+
 - Add derived-work enqueue, claim, renew, done and fail functions with typed wrappers.
 - Add process holders, shared lease liveness and independent pool heartbeats.
 - Add call transactions and independent short transactions using psycopg pools.

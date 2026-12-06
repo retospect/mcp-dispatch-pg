@@ -3,6 +3,7 @@
 import hashlib
 import json
 from collections.abc import Sequence
+from datetime import datetime
 from decimal import Decimal
 from typing import Any, cast
 
@@ -309,4 +310,30 @@ def blank(
             "SELECT core.blank(%s::bigint[], %s, %s)",
             (list(ids), actor, _json(note)),
         ),
+    )
+
+
+def purge(connection: Connection[Any], *, ids: Sequence[int], actor: str) -> list[int]:
+    """Remove purge-enabled rows, their pieces, versions and core dependents."""
+    return cast(
+        list[int],
+        _call(connection, "SELECT core.purge(%s::bigint[], %s)", (list(ids), actor)),
+    )
+
+
+def purge_retired(
+    connection: Connection[Any],
+    *,
+    type: str,
+    before: datetime,
+    actor: str,
+    n: int = 1000,
+) -> int:
+    """Purge up to n retired things of a purge-enabled type; count those things."""
+    return int(
+        _call(
+            connection,
+            "SELECT core.purge_retired(%s, %s, %s, %s)",
+            (type, before, actor, n),
+        )
     )

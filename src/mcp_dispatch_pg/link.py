@@ -1,0 +1,61 @@
+"""Link writers in the caller's transaction."""
+
+from collections.abc import Sequence
+from typing import Any, cast
+
+from psycopg import Connection
+
+from .record import Data, _call, _json
+
+
+def link_put(
+    connection: Connection[Any],
+    *,
+    src: int,
+    type: str,
+    actor: str,
+    dst: int | None = None,
+    dst_name: str | None = None,
+    note: Data = None,
+    pin: bool = False,
+) -> int:
+    """Normalize and insert a link, or return its existing id."""
+    return int(
+        _call(
+            connection,
+            "SELECT core.link_put(%s, %s, %s, %s, %s, %s, %s)",
+            (src, type, actor, dst, dst_name, _json(note), pin),
+        )
+    )
+
+
+def link_note(
+    connection: Connection[Any],
+    *,
+    id: int,
+    actor: str,
+    note: Data = None,
+    merge: Data = None,
+) -> bool:
+    """Replace or shallow-merge a link note; report whether it changed."""
+    return bool(
+        _call(
+            connection,
+            "SELECT core.link_note(%s, %s, %s, %s)",
+            (id, actor, _json(note), _json(merge)),
+        )
+    )
+
+
+def link_remove(
+    connection: Connection[Any], *, ids: Sequence[int], actor: str, note: Data = None
+) -> list[int]:
+    """Remove existing links and always record their endpoints and authorship."""
+    return cast(
+        list[int],
+        _call(
+            connection,
+            "SELECT core.link_remove(%s::bigint[], %s, %s)",
+            (list(ids), actor, _json(note)),
+        ),
+    )

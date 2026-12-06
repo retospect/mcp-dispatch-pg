@@ -296,3 +296,166 @@ Actor/type/root/blob lookups and foreign-key locks do not insert registry rows.
 Without a note a paragraph has no event. With a note it adds one event row, its
 identity allocation and two index entries (primary key and record index; no run
 index entry). Large values can also require PostgreSQL's ordinary TOAST storage.
+
+## Blobs, links, aliases and tags
+
+These tables have one write interface: the functions below, including their use
+inside record commit and purge. Callers must not insert, update or delete these
+tables directly. The modules `blob`, `link`, `alias` and `tag` expose one thin typed
+Python wrapper per SQL function, using the same function names, a connection first
+and keyword-only arguments. `purge` and `purge_retired` are in `record`.
+Every function is a volatile security invoker in the caller's transaction and
+works with `search_path = pg_catalog`. None commits or retries. Actor arguments
+must name registered actors even for no-ops; blob functions and the expiry sweep
+have no actor argument. The same JSON/SQL NULL convention as record writers applies.
+
+```text
+core.blob_put(bytes bytea, media text) -> bytea
+core.blob_put_path(hash bytea, path text, size bigint, media text) -> bytea
+core.blob_sweep(older_than interval, n integer=1000) -> table(hash bytea, path text)
+core.link_put(src bigint, type text, actor text, dst bigint=?, dst_name text=?,
+              note jsonb=?, pin boolean=false) -> bigint
+core.link_note(id bigint, actor text, note jsonb=?, merge jsonb=?) -> boolean
+core.link_remove(ids bigint[], actor text, note jsonb=?) -> bigint[]
+core.alias_put(scheme text, value text, record bigint, actor text,
+               move boolean=false) -> boolean
+core.alias_remove(scheme text, value text, actor text) -> boolean
+core.tag_namespace(name text, actor text, single boolean=false) -> bigint
+core.tag_id(name text, actor text) -> bigint
+core.tag(records bigint[], tag bigint, actor text, expires_at timestamptz=?,
+         note jsonb=?) -> bigint[]
+core.untag(records bigint[], tag bigint, actor text, note jsonb=?) -> bigint[]
+core.tag_sweep(n integer=1000) -> bigint
+core.purge(ids bigint[], actor text) -> bigint[]
+core.purge_retired(type text, before timestamptz, actor text, n integer=1000) -> bigint
+```
+
+Blob bytes are nonnull, including empty bytes, and keyed by their SHA-256. A new
+blob needs nonempty media; an existing key keeps its source, size and media.
+`blob_put_path` takes a caller-computed 32-byte hash, nonempty path/media and
+nonnegative size for new storage; it does not read or verify a file. There is no
+size threshold or automatic switch to external storage. `blob_sweep` accepts a
+nonnegative age and count and returns old unreferenced rows, including NULL paths
+for database bytes. Every record reference protects a blob, including retired and
+historical rows. Delete returned external files only after the transaction commits.
+The Python sweep returns `list[tuple[bytes, str | None]]`; its age is a `timedelta`.
+
+Links require a live non-version supplied source and an existing non-version
+target, which may be retired. Exactly one of `dst` and `dst_name` is supplied.
+A name has nonempty `scheme:value` parts split at the first colon. A matching
+alias resolves immediately. A reverse type points to the stored type, which must
+have no inverse; inverse chains, including self-inverses, are refused at use.
+Reverse names require `dst`, even when a supplied name could resolve. Stored type
+restrictions apply after reversing or putting the lower id first for symmetrical
+links. When normalization swaps the ends, the stored source may be retired;
+the caller's supplied source still must be live. Named targets have no type to
+check until resolution. A symmetrical name is normalized when it resolves.
+
+Duplicate links return the old id, replace only a supplied note and keep creation
+time, creator and pin. A single type replaces the source's previous target with
+an `unlink` event. Acyclic checks follow stored directed edges, including
+self-cycles; unresolved names cannot close a cycle until resolution. A pin needs
+a resolved target and captures its current hash. `link_note` returns whether the
+note changed; it replaces the whole note (both arguments NULL clears it) or merges
+JSON objects at the top level, and refuses both arguments together. Link creation
+and note changes write no events. Missing ids are errors for note/removal.
+
+`link_remove` always writes one `unlink` event per distinct link, even for pieces.
+The payload holds `id`, `type`, `src`, `dst`, `dst_name`, `link_note`, `created_by`
+and `created_at`; a supplied caller note is nested under `note`. It returns ids
+in their first input order. Removing a missing id fails the whole operation.
+
+Aliases require a nonempty scheme without a colon and a nonempty value. A target
+must be an existing non-version record and may be retired. Repeating the same
+name on the same record returns false and does no resolution work. A conflicting
+name requires `move=true`; both old and new records get an `alias` event with
+`name`, `from` and `to`. New names normally write no event. Waiting links resolve
+in id order, preserving id, note, creator, time and pin. Links that would duplicate
+a canonical pair, conflict with a single target, close a cycle or violate endpoint
+types stay by name. An `alias` event on the target reports their `unresolved` count
+when nonzero. Removing a name returns whether it existed and writes `unalias` with
+`name`; resolved links remain resolved, including after moving the alias later.
+
+Register `core.type.slug = 'tag'` before using tags; no registry rows are shipped.
+A namespace is a live tag thing with its title as name and no parent, found as
+`tag:NAME:` in aliases. A tag thing is found as `tag:NAME:value`, has title `value`
+and the namespace thing as parent, or is found as `tag:value` and has no parent.
+Keep tag/namespace titles and parentage stable after creation; renaming or
+reparenting existing taggings is not implemented. Namespace names contain no
+colon; tag names contain at most one colon and require
+nonempty parts. Existing aliases must match that live tag structure. New
+namespaces are open unless explicitly closed. Finding a tag in an existing
+namespace preserves its policy. `tag_namespace` changes an existing policy through
+`patch` and updates existing taggings' copied `single` flags. Closing fails if any
+record already has competing tags there; expired unswept taggings still count.
+
+`tag` takes a live tag thing and existing non-version target records, including
+retired targets. Namespace and single policy come from its namespace; the caller
+cannot supply them. A closed namespace removes competing taggings before adding
+the tag. Repeating a tagging preserves its row, creator and creation time, only
+updating a nonnull supplied expiry; NULL does not clear an expiry. `untag` also
+accepts a retired tag. Both return distinct changed record ids in first input
+order. They write `tag`/`untag` events only for newly added/removed taggings with a
+supplied note, including on pieces; policy replacements and expiry renewals are
+quiet. Expiration does not affect membership until `tag_sweep` deletes it. The
+sweep removes up to its nonnegative count in expiration order, skipping locked
+rows, returns a count and writes no event.
+
+## Physical removal
+
+`core.type.purge` defaults to false. Every explicitly named record passed to
+`purge` must exist and have a flagged type; it may be live, retired or historical.
+The removal set includes its rows by `root`, recursively, and all their historical
+versions by `replaced_by`, whatever their types. A surviving row referring to the
+set by root, parent or replacement pointer refuses removal and names the blocker.
+Repoint or remove that row first. Non-version duplicate predecessors are not
+silently removed. All dependent core data goes, including taggings in either
+role, anchors in either role and links at either end. A link with one surviving
+end writes an `unlink` event on that end, including when it was the target.
+Removed records get no event; their blobs remain for collection. The returned ids
+put explicitly named records first in input order, then automatic members by id.
+
+A module's foreign key to a removed row stops purge and rolls back all its work;
+remove the module's dependent rows in the same transaction before calling purge.
+`purge_retired` selects up to `n` retired, non-version things (`root IS NULL`) of
+the flagged type strictly before the cutoff, skipping locked rows, and returns
+the number of selected things, excluding pieces and versions. No retention index
+is shipped: a module with a large flagged type should declare a partial index
+on `core.record (retired_at) WHERE type = 'its_type'` in its own migration.
+
+## Locks for the additional writers
+
+These writers take no explicit whole-table lock. Ordinary PostgreSQL relation
+locks, write locks and foreign-key key-share locks still apply. Locks last until
+the caller's transaction ends. The default READ COMMITTED isolation gives nested
+queries fresh snapshots after waiting. At stronger isolation, callers must handle
+serialization failures; link puts and name writers refuse REPEATABLE READ
+because its fixed snapshot cannot safely implement their post-wait checks.
+Advisory lock keys use `hashtextextended` with a domain prefix; a hash collision
+may serialize unrelated names or types, without changing correctness.
+
+| Function | Explicit locks |
+| --- | --- |
+| blob_put / blob_put_path | Existing blob `FOR KEY SHARE`; inserting a new key may wait on the unique index |
+| blob_sweep | Old candidate blobs `FOR UPDATE SKIP LOCKED`, then a fresh reference check |
+| link_put | Acyclic stored type advisory lock; alias-name advisory lock for named targets; source `FOR UPDATE`, target `FOR SHARE`, in id order |
+| link_note | Link `FOR UPDATE` |
+| link_remove | Source records `FOR UPDATE` by id, then links `FOR UPDATE` by id |
+| alias_put | Alias-name advisory lock; old/new records `FOR UPDATE` by id; each pending link's acyclic type advisory lock, source `FOR UPDATE` and target `FOR SHARE` in id order, then link `FOR UPDATE` |
+| alias_remove | Alias-name advisory lock; target record `FOR UPDATE` |
+| tag_namespace | Namespace-name advisory lock; existing namespace record `FOR UPDATE`; nested put/patch/alias locks |
+| tag_id | Namespace-name advisory lock when namespaced; namespace `FOR SHARE`; tag alias-name advisory lock; existing tag `FOR SHARE`; nested put/alias locks |
+| tag / untag | Namespace and tag records `FOR SHARE`, then target records `FOR UPDATE` by id |
+| tag_sweep | Expired tagging rows `FOR UPDATE SKIP LOCKED` |
+| purge | Named records then growing removal set `FOR UPDATE` by id per pass; affected links `FOR UPDATE` by id |
+| purge_retired | Selected things `FOR UPDATE SKIP LOCKED`; nested purge locks |
+
+Acyclic types serialize all their puts and alias resolutions per stored type,
+even under unrelated sources, until transaction end. Long transactions therefore
+block other writers of that type. Other direct links do not take a type advisory
+lock. Record locking serializes duplicate/single writes per source. Alias names
+serialize registration, movement, removal and named-link lookup. Tag creation
+serializes a namespace and a full tag name so concurrent creators return one id
+without an orphan record. Independent namespace operations can still proceed.
+Multi-record operations and nested type/name locks can deadlock with other work;
+PostgreSQL aborts one transaction and callers decide whether to retry.
