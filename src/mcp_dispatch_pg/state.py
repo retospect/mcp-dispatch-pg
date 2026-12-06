@@ -34,3 +34,17 @@ def state(
     return bool(
         _call(connection, "SELECT core.state(%s, %s, %s)", (key, _json(value), record))
     )
+
+
+def states(
+    connection: Connection[Any],
+    *,
+    key: str,
+    record: int | None = None,
+    prefix: bool = False,
+) -> dict[str, Any]:
+    """Read exact or dot-delimited state keys, preserving JSON null values."""
+    rows = connection.execute(
+        "SELECT key, value FROM core.states(%s, %s, %s)", (key, record, prefix)
+    ).fetchall()
+    return {row[0]: row[1] for row in rows}

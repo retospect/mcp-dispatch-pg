@@ -2,7 +2,17 @@
 
 from importlib.metadata import version
 
-from .content import KEEP, Change, Conflict, Content, Embed, EmbedFailed, Link, Record
+from .content import (
+    KEEP,
+    Change,
+    Conflict,
+    Content,
+    Embed,
+    EmbedFailed,
+    Link,
+    LinkType,
+    Record,
+)
 from .migrate import MigrationError, Module, Runner
 from .pool import Call, Holder, Pool
 
@@ -17,5 +27,6 @@ __all__ += [
     "Embed",
     "EmbedFailed",
     "Link",
+    "LinkType",
     "Record",
 ]

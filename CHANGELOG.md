@@ -2,6 +2,9 @@
 
 ## 0.1.0
 
+- Add `Content.link_types()` with frozen, complete link-type definitions in slug order.
+- Add `core.states`, its Python wrapper and `Content.states` for exact and dot-prefix installation or readable-record state.
+- Add idempotent `type_put` and `link_type_put` registry writers for migrations and process start, with module ownership checks.
 - A link type's endpoint restriction is met by a record's own type or by the
   type of its root. `0006_link_alias.sql` changed in place: a database migrated
   by an earlier pre-release is rebuilt, not upgraded.

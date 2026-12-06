@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "mcp-dispatch-pg"
-version = "0.1.0a3"
+version = "0.1.0"
 description = "Postgres connections, module migrations, and shared content tables."
 readme = "README.md"
 requires-python = ">=3.12"

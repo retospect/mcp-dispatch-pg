@@ -1,15 +1,49 @@
 """Oriented graph walks and cursor-stable merged timelines."""
 
+from dataclasses import FrozenInstanceError, astuple
 from datetime import UTC, datetime
 
+import psycopg
 import pytest
 
-from mcp_dispatch_pg import Content
+from mcp_dispatch_pg import Content, LinkType, Runner
 from mcp_dispatch_pg.event import event_put
 from mcp_dispatch_pg.link import link_put
 from mcp_dispatch_pg.record import edit
+from mcp_dispatch_pg.registry import link_type_put
 from tests.content import new
 from tests.content_api import CountingConnection
+
+
+def test_link_types_returns_an_empty_list_for_an_empty_registry(address):
+    Runner().migrate(address)
+    with psycopg.connect(address) as connection:
+        assert Content(connection, actor="writer").link_types() == []
+
+
+def test_link_types_returns_every_column_in_slug_order_without_viewer_filters(grouped):
+    assert link_type_put(
+        grouped,
+        slug="all-flags",
+        inverse="cites",
+        symmetrical=True,
+        acyclic=True,
+        single=True,
+        src_types=["note", "piece"],
+        dst_types=["cache"],
+    )
+    counted = CountingConnection(grouped)
+    found = Content(counted, actor="editor", viewer="editor", groups=[]).link_types()
+    assert len(counted.statements) == 1
+    assert all(isinstance(kind, LinkType) for kind in found)
+    assert [astuple(kind) for kind in found] == grouped.execute(
+        "SELECT * FROM core.link_type ORDER BY slug"
+    ).fetchall()
+    assert found[0] == LinkType(
+        "all-flags", "cites", True, True, True, ["note", "piece"], ["cache"]
+    )
+    with pytest.raises(FrozenInstanceError):
+        found[0].slug = "changed"  # type: ignore[misc]
 
 
 def test_links_preserve_inverse_names_and_walk_each_target_once(content):

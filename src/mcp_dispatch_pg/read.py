@@ -116,6 +116,24 @@ class State:
     updated_at: datetime
 
 
+@dataclass(frozen=True)
+class LinkType:
+    """Every column of the link registry, without content visibility filters."""
+
+    slug: str
+    inverse: str | None
+    symmetrical: bool
+    acyclic: bool
+    single: bool
+    src_types: list[str] | None
+    dst_types: list[str] | None
+
+
+def _link_types(connection: Connection[Any]) -> list[LinkType]:
+    rows = connection.execute("SELECT * FROM core._link_types()").fetchall()
+    return [LinkType(*row) for row in rows]
+
+
 def _array[T](values: Sequence[T] | None) -> list[T] | None:
     return None if values is None else list(values)
 

@@ -1,5 +1,6 @@
-"""The twelve content operations hosts use in a caller-owned transaction."""
+"""Content operations hosts use in a caller-owned transaction."""
 
+from ..read import LinkType as LinkType
 from ._reads import _Reads
 from ._types import KEEP as KEEP
 from ._types import Change as Change
@@ -18,6 +19,7 @@ __all__ = [
     "Embed",
     "EmbedFailed",
     "Link",
+    "LinkType",
     "Record",
 ]
 

@@ -73,6 +73,21 @@ PUBLIC = {
         "boolean",
     ),
     "state": ("key text, value jsonb, record bigint", 1, "boolean"),
+    "states": (
+        "key text, record bigint, prefix boolean",
+        2,
+        "SETOF core._state_value",
+    ),
+    "type_put": (
+        "slug text, code text, module text, history boolean, purge boolean, summary text, retired_after interval, fields jsonb, derive text[], parents text[]",
+        7,
+        "boolean",
+    ),
+    "link_type_put": (
+        "slug text, inverse text, symmetrical boolean, acyclic boolean, single boolean, src_types text[], dst_types text[]",
+        6,
+        "boolean",
+    ),
     "derive": (
         "record bigint, of_hash bytea, actor text, summary text, kind text, terms text[], numbers numeric[], vector public.vector, embedder text, part text",
         7,
@@ -125,7 +140,7 @@ def test_fresh_core_has_exactly_the_public_names_and_signatures(content):
         FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
         WHERE n.nspname = 'core' AND pg_catalog.left(p.proname, 1) <> '_'
     """).fetchall()
-    assert len(rows) == 24
+    assert len(rows) == 27
     assert {
         name: (args, defaults, result) for name, args, defaults, result in rows
     } == PUBLIC
@@ -167,7 +182,7 @@ def test_shipped_definitions_have_exactly_the_public_signatures():
             result = result.replace("timestamptz", "timestamp with time zone")
             defaults = sum(" DEFAULT " in arg for arg in args)
             definitions.append((function_name, (identity, defaults, result)))
-    assert len(definitions) == 24
+    assert len(definitions) == 27
     assert dict(definitions) == PUBLIC
 
 

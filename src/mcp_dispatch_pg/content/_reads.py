@@ -1,12 +1,15 @@
 """Batch retrieval, filtered ranking, graph hops and merged timelines."""
 
+import re
 from collections.abc import Sequence
 from datetime import datetime
-from typing import cast
+from typing import Any, cast
 
 import psycopg
 
 from .. import link, read, search
+from .. import state as state_values
+from ..read import LinkType
 from ..record import JSON
 from ._base import _Context, _ids, _mark, _texts
 from ._types import Change, Cursor, Link, Record
@@ -22,6 +25,33 @@ def _view(view: str, *, fisheye: bool = False) -> None:
 
 
 class _Reads(_Context):
+    def link_types(self) -> list[LinkType]:
+        """List the complete link registry in slug order."""
+        return read._link_types(self._connection)
+
+    def states(
+        self, key: str, *, id: int | str | None = None, prefix: bool = False
+    ) -> dict[str, Any]:
+        """Read installation state or the state of a record visible as in get."""
+        if (
+            not isinstance(key, str)
+            or re.fullmatch(r"[a-z][a-z0-9_-]*\..+", key, re.DOTALL) is None
+        ):
+            raise ValueError("Pass a module-prefixed state key to read")
+        with self._scope():
+            subject = None
+            if id is not None:
+                resolved = read._content_resolve(
+                    self._connection, handles=[str(id)], viewer=None, groups=None
+                )
+                rows = self._raw([h.record for h in resolved], follow=True)
+                if not rows:
+                    return {}
+                subject = rows[0].id
+            return state_values.states(
+                self._connection, key=key, record=subject, prefix=prefix
+            )
+
     def get(
         self,
         handles: int | str | Sequence[int | str],

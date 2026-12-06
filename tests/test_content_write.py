@@ -203,6 +203,7 @@ def test_a_failed_late_write_rolls_back_the_successful_content_edit(content):
         "get",
         "find",
         "links",
+        "link_types",
         "history",
         "put",
         "edit",
@@ -212,14 +213,16 @@ def test_a_failed_late_write_rolls_back_the_successful_content_edit(content):
         "link",
         "name",
         "state",
+        "states",
     ],
 )
-def test_content_exposes_only_the_twelve_content_operations(method):
+def test_content_exposes_only_the_fourteen_content_operations(method):
     methods = {name for name in dir(Content) if not name.startswith("_")}
     assert methods == {
         "get",
         "find",
         "links",
+        "link_types",
         "history",
         "put",
         "edit",
@@ -229,6 +232,7 @@ def test_content_exposes_only_the_twelve_content_operations(method):
         "link",
         "name",
         "state",
+        "states",
     }
     assert callable(getattr(Content, method))
 

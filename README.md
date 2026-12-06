@@ -63,7 +63,7 @@ each test creates and drops its own database. CI uses PostgreSQL 17.
 
 ## The surface
 
-Schema `core` exposes exactly these 24 function names. Every other function is
+Schema `core` exposes exactly these 27 function names. Every other function is
 a private part that no host calls and that may change without notice. A leading
 underscore marks those parts; this naming contract is not a privilege boundary.
 All functions are SECURITY INVOKER and set only a function-local
@@ -86,6 +86,9 @@ first; the public content wrappers take the other arguments by keyword.
 | `core.link(src bigint, type text, actor text, dst bigint=NULL, dst_name text=NULL, note jsonb=NULL, pin boolean=false, remove boolean=false) -> bigint` | Put a normalized link or remove its named endpoints, returning its id or NULL for an absent removal. |
 | `core.name(scheme text, value text, record bigint, actor text, move boolean=false, remove boolean=false) -> boolean` | Register or move an alias, or remove it with remove=true, reporting a change. |
 | `core.state(key text, value jsonb, record bigint=NULL) -> boolean` | Set a state key or remove it with SQL NULL; JSON null remains a value. |
+| `core.states(key text, record bigint=NULL, prefix boolean=false) -> SETOF core._state_value(key text, value jsonb)` | Read exact or dot-delimited state keys in key order. |
+| `core.type_put(slug text, code text, module text, history boolean=false, purge boolean=false, summary text=NULL, retired_after interval=NULL, fields jsonb=NULL, derive text[]='{}', parents text[]=NULL) -> boolean` | Register a complete type definition; equal rows do nothing, changes require the same module. |
+| `core.link_type_put(slug text, inverse text=NULL, symmetrical boolean=false, acyclic boolean=false, single boolean=false, src_types text[]=NULL, dst_types text[]=NULL) -> boolean` | Register a complete link type definition, with ownership inferred from its endpoint types. |
 | `core.derive(record bigint, of_hash bytea, actor text, summary text=NULL, kind text=NULL, terms text[]=NULL, numbers numeric[]=NULL, vector public.vector=NULL, embedder text=NULL, part text=NULL) -> boolean` | Store each supplied complete group for the current source hash, returning whether anything was stored. |
 | `core.work_take(artifact text, h core.holder, n integer, lease interval) -> SETOF core.work` | Claim due work for a holder; commit the claim before starting slow work. |
 | `core.work_done(record bigint, artifact text, h core.holder, error text=NULL, retry_at timestamptz=NULL) -> boolean` | Complete a held claim, or requeue/park it with an error and optional retry time. |
@@ -101,13 +104,32 @@ first; the public content wrappers take the other arguments by keyword.
 
 The matching Python functions live in `read` (`get`, `find`, `history`), `link`
 (`link`, `links`), `record` (`put`, `edit`, `retire`, `restore`, `purge`), `tag`,
-`alias` (`name`), `state`, `derived` (`derive`), `work` (`work_take`, `work_done`),
+`alias` (`name`), `state` (`state`, `states`), `registry` (`type_put`, `link_type_put`),
+`derived` (`derive`), `work` (`work_take`, `work_done`),
 `upkeep` (`sweep`), `search` (`index`), `group` (`grant`) and `anchor`.
 The module support functions `holder_beat` and `lease_dead` retain their SQL
 signatures; pool heartbeats use `holder_beat` internally.
 Existing Python wrapper names are preserved for package parts and compatibility;
 their SQL calls use the renamed functions. The reference below describes those
 parts and their behavior as well as the public writers.
+
+`mcp_dispatch_pg.registry.type_put(connection, *, ...)` and `link_type_put`
+take one keyword per table column, with the defaults shown above. They are safe
+to call from a module migration or at process start, in the caller's transaction.
+Each supplies a complete definition: omitted optional columns return to their
+defaults. Inserts and changes return true; equal rows return false without a
+write. A type's module cannot change, and a code held by another slug is refused
+with the slug/code and owning module named. Existing table checks and triggers
+keep their messages. Registrations serialize on one transaction advisory lock;
+neither wrapper commits or retries.
+
+`core.link_type` has no owner column. A link type's owner is inferred only when
+both endpoint lists are nonempty and every named type exists in one module.
+A differing definition must infer that same module; otherwise registration
+refuses it, naming the slug and owner (`<undetermined>` when no owner can be
+inferred). Unrestricted, empty, unknown-type and mixed-module definitions can
+be inserted and repeated unchanged, but cannot be updated through this writer.
+No owner column or replacement flag is added.
 
 `derive` requires at least one complete group: `summary` with `kind`, `terms`
 with `numbers` (empty arrays are valid), or `vector` with `embedder` and `part`.
@@ -117,8 +139,8 @@ transaction. A stale, missing, retired or historical source stores nothing.
 
 `core.type.retired_after` is the automatic retention interval for retired things.
 NULL (the default) keeps them indefinitely. Register a nonnegative interval on a
-purge-enabled type, for example `UPDATE core.type SET retired_after = interval
-'30 days' WHERE slug = 'cache'`. A constraint requires `purge=true` whenever
+purge-enabled type with `type_put(..., purge=True, retired_after=timedelta(days=30))`,
+supplying its complete definition. A constraint requires `purge=true` whenever
 retention is set. `purge` remains the gate for explicit physical removal;
 `retired_after` is the single stored automatic-retention policy. The type's
 pieces and versions are removed along with the selected thing, even when their
@@ -156,7 +178,8 @@ Construct it with `Content(connection, *, actor, viewer=None, groups=None,
 embed=None)`. The actor authors writes; viewer and groups select readable content.
 As in the SQL readers, `groups=None` disables restrictions, while `groups=[]`
 permits ownership only. Writes refuse missing or unreadable subjects and check
-placement references too. The registries still belong to the host's migrations.
+placement references too. The host registers types through `registry` in its
+migrations or at process start.
 
 Use the caller's transaction. Every composed operation uses a nested transaction
 (savepoint when a transaction is already active), so a failed name, move or
@@ -173,6 +196,7 @@ find(*, view="full", types=None, q=None, by="both", near=None,
      since=None, until=None, among=None, retired=False,
      order=None, limit=20, offset=0, count=False, mark=None)
 links(ids, *, types=None, depth=1, incoming=False)
+link_types()
 history(ids, *, limit=100, before=None)
 put(type, *, title=None, text=None, data=None, blob=None, under=None, parent=None,
     after=None, owner=None, tags=(), names=())
@@ -184,6 +208,7 @@ tag(ids, *, add=(), remove=())
 link(src, type, dst, *, note=None, remove=False)
 name(id, scheme, value, *, remove=False)
 state(id, key, value)
+states(key, *, id=None, prefix=False)
 ```
 
 - `get` returns records in mixed id, type-code handle and `scheme:value` order, omitting unknown or unreadable handles and following replacements unless disabled.
@@ -198,6 +223,26 @@ state(id, key, value)
 - `link` adds or removes an oriented link to an id or an unresolved `scheme:value` name.
 - `name` registers a name or removes it from the supplied record, refusing to remove another record's name.
 - `state` sets current JSON state, with None clearing a key and `id=None` selecting installation state.
+
+`link_types()` returns every registered relation in slug order, including inverse
+names, without viewer filtering. Each frozen `LinkType` carries `slug`, `inverse`,
+`symmetrical`, `acyclic`, `single`, `src_types` and `dst_types` under their column
+names; endpoint arrays keep their order and NULL remains None. An empty registry
+returns an empty list. The read uses the private `core._link_types()` function
+and is also available on restricted viewers.
+
+`states(key, *, id=None, prefix=False)` returns a dict of key/value pairs for
+installation state or for one record selected by number, type-code handle or
+`scheme:value`. It follows replacements and applies the viewer's readability
+rules just as `get` does; unknown or unreadable records return an empty dict.
+Exact matching is the default. Prefix matching includes the key itself and
+keys starting with that key plus a dot (`a.b` includes `a.b.c`, but excludes
+`a.bc`). Keys require a module prefix, even when nothing matches. Missing keys
+return an empty dict; JSON null remains a present key with value None. This
+complements `Record.state`, which already carries all state on returned records.
+The lower-level `state.states(connection, *, key, record=None, prefix=False)`
+calls `core.states` and leaves record visibility to its caller, like the writers.
+The named SQL result type permits `key` as both input name and output column.
 
 The frozen `Record` carries `id`, `handle`, `type`, `title`, `text`, `data`,
 `root`, `parent`, `pos`, `owner`, creation/edit metadata, `retired_at`,
@@ -219,8 +264,8 @@ level. Keywords returns no text or summary and the stored terms, or an empty
 list. Tags, data, state and other metadata are carried at every level. To supply
 all three levels, a host registers `core.type.summary`, writes record text, and
 uses `derive` with that summary kind and with keyword terms/numbers for the
-current content hash. Types are registered directly in host migrations; there
-is no type-registration function.
+current content hash. Register types with `registry.type_put` in host migrations
+or at process start.
 
 `get(handles, view="fisheye", depth=2, limit=60)` returns one flat neighbourhood
 per requested handle, in input order. `near` identifies the requested id (before
