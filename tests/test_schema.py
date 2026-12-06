@@ -136,6 +136,7 @@ def test_search_queue_and_transient_indexes_exist_without_a_vector_index(connect
         ("edited_by", "missing", psycopg.errors.ForeignKeyViolation),
         ("replaced_by", 999, psycopg.errors.ForeignKeyViolation),
         ("replaced_by", 10, psycopg.errors.CheckViolation),
+        ("version", None, psycopg.errors.NotNullViolation),
     ],
 )
 def test_each_record_constraint_refuses_a_row_that_breaks_it(

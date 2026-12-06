@@ -21,6 +21,7 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 
 - `src/mcp_dispatch_pg/pool.py`: call transactions, independent transactions, process holder and heartbeat.
 - `src/mcp_dispatch_pg/work.py`: typed queue wrappers using the caller's transaction.
+- `src/mcp_dispatch_pg/record.py`: typed record writers, conflict mapping and content hash.
 - `src/mcp_dispatch_pg/migrate.py`: registration, ordering, checksums, ledger, locking.
 - `src/mcp_dispatch_pg/cli.py`: migrate/status, with addresses read from the environment.
 - `src/mcp_dispatch_pg/migrations/core/`: SQL shipped in the wheel.
@@ -35,5 +36,6 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - One way to do a thing. An error says what the caller should change.
 - Keep dependencies to psycopg and psycopg-pool. Python 3.12+, ruff and mypy clean.
 - Queue changes go through core.work_put/claim/renew/done/fail; wrappers own no transaction or retry loop.
-- No record-writing functions, search, or module-specific tables yet.
+- Record changes go through core.put/edit/patch/move/retire/restore/replace/commit/blank.
+- No search or module-specific tables yet.
 - Do not commit, push, tag, or stash unless explicitly asked.

@@ -20,7 +20,7 @@ def test_the_version_and_typed_sql_resources_are_shipped():
     assert (
         importlib.metadata.version("mcp-dispatch-pg") == project["project"]["version"]
     )
-    assert [m.version for m in _read(Runner().modules[0])] == [1, 2, 3]
+    assert [m.version for m in _read(Runner().modules[0])] == [1, 2, 3, 4]
 
 
 @pytest.mark.parametrize("name", ["pg_private", "Bad", "", "x" * 64])

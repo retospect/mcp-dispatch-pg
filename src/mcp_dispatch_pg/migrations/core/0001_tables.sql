@@ -80,6 +80,7 @@ CREATE TABLE core.record (
     edited_by text REFERENCES core.actor (slug),
     retired_at timestamptz,
     replaced_by bigint REFERENCES core.record (id),
+    version boolean NOT NULL DEFAULT false,
     CONSTRAINT record_replacement_retired CHECK (replaced_by IS NULL OR retired_at IS NOT NULL)
 );
 ALTER SEQUENCE core.record_id_seq OWNED BY core.record.id;
