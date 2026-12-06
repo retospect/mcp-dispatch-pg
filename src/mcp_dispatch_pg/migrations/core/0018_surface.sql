@@ -37,47 +37,29 @@ END;
 $$;
 
 CREATE FUNCTION core.sweep(actor text, older_than interval DEFAULT interval '1 day',
-    retired_after jsonb DEFAULT '{}', n integer DEFAULT 1000)
+    n integer DEFAULT 1000)
 RETURNS TABLE (blob_paths text[], blobs bigint, tags bigint, records bigint)
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE policy record;
-    age interval;
     targets bigint[];
 BEGIN
     PERFORM core._record_actor($1);
-    IF $2 IS NULL OR $2 < interval '0' OR $4 IS NULL OR $4 < 0 THEN
+    IF $2 IS NULL OR $2 < interval '0' OR $3 IS NULL OR $3 < 0 THEN
         RAISE EXCEPTION 'Pass a nonnegative blob age and sweep count';
     END IF;
-    IF pg_catalog.jsonb_typeof($3) IS DISTINCT FROM 'object' THEN
-        RAISE EXCEPTION 'Pass retired_after as an object mapping purge-enabled types to nonnegative interval strings';
-    END IF;
-    -- Validate every policy before making any changes.
-    FOR policy IN SELECT j.key, j.value FROM pg_catalog.jsonb_each($3) AS j ORDER BY j.key LOOP
-        IF pg_catalog.jsonb_typeof(policy.value) <> 'string' THEN
-            RAISE EXCEPTION 'Pass a nonnegative interval string for each retired_after type';
-        END IF;
-        BEGIN
-            age := (policy.value #>> '{}')::interval;
-        EXCEPTION WHEN invalid_datetime_format OR invalid_parameter_value OR datetime_field_overflow OR invalid_text_representation THEN
-            RAISE EXCEPTION 'Pass a valid nonnegative interval string for each retired_after type';
-        END;
-        IF age < interval '0' THEN RAISE EXCEPTION 'Pass a nonnegative retirement age'; END IF;
-        IF NOT EXISTS (SELECT 1 FROM core.type AS t WHERE t.slug = policy.key AND t.purge) THEN
-            RAISE EXCEPTION 'Register every retired_after type with purge=true';
-        END IF;
-    END LOOP;
     records := 0;
-    tags := core._tag_sweep($4);
-    FOR policy IN SELECT j.key, j.value FROM pg_catalog.jsonb_each_text($3) AS j ORDER BY j.key LOOP
+    tags := core._tag_sweep($3);
+    FOR policy IN SELECT t.slug, t.retired_after FROM core.type AS t
+        WHERE t.retired_after IS NOT NULL ORDER BY t.slug LOOP
         SELECT COALESCE(pg_catalog.array_agg(r.id ORDER BY r.retired_at, r.id), '{}'::bigint[]) INTO targets
         FROM (SELECT r.id, r.retired_at FROM core.record AS r
-            WHERE r.type = policy.key AND r.root IS NULL AND NOT r.version
-                AND r.retired_at < pg_catalog.statement_timestamp() - policy.value::interval
-            ORDER BY r.retired_at, r.id LIMIT $4 FOR UPDATE SKIP LOCKED) AS r;
+            WHERE r.type = policy.slug AND r.root IS NULL AND NOT r.version
+                AND r.retired_at < pg_catalog.statement_timestamp() - policy.retired_after
+            ORDER BY r.retired_at, r.id LIMIT $3 FOR UPDATE SKIP LOCKED) AS r;
         records := records + pg_catalog.cardinality(core.purge(targets, $1));
     END LOOP;
     SELECT COALESCE(pg_catalog.array_agg(b.path ORDER BY b.hash) FILTER (WHERE b.path IS NOT NULL), '{}'::text[]),
-        pg_catalog.count(*) INTO blob_paths, blobs FROM core._blob_sweep($2, $4) AS b;
+        pg_catalog.count(*) INTO blob_paths, blobs FROM core._blob_sweep($2, $3) AS b;
     RETURN NEXT;
 END;
 $$;
