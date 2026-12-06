@@ -224,7 +224,7 @@ def test_links_are_selected_newest_first_and_nearer_steps_win_the_limit(content)
     api.link(newest.id, "cites", far.id)
     found = api.get(a.id, view="fisheye", limit=2)
     assert [r.id for r in found] == [a.id, newest.id]
-    assert found[0].omitted == 2
+    assert found[0].omitted == 1
 
 
 def test_unreadable_neighbours_are_omitted_and_do_not_open_a_path(grouped):
@@ -237,7 +237,7 @@ def test_unreadable_neighbours_are_omitted_and_do_not_open_a_path(grouped):
     viewer = Content(grouped, actor="editor", viewer="editor", groups=[])
     found = viewer.get(a.id, view="fisheye", depth=3)
     assert [r.id for r in found] == [a.id]
-    assert found[0].omitted == 0
+    assert found[0].omitted == 1
 
 
 def test_retired_neighbours_are_omitted_and_replacements_are_followed(content):
@@ -400,3 +400,121 @@ def test_fisheye_reads_take_only_access_share_table_locks(content):
                 AND c.relkind IN ('r', 'p')
         """).fetchall()
         assert {mode for (mode,) in modes} == {"AccessShareLock"}
+
+
+def test_three_hundred_siblings_keep_the_nearest_positions_on_both_sides(content):
+    api = Content(content, actor="writer")
+    root = api.put("note")
+    siblings = [
+        new(content, type="piece", root=root.id, pos=i - 150) for i in range(301)
+    ]
+    focus = siblings[150]
+    found = api.get(focus, view="fisheye", depth=1, limit=20)
+    assert [r.id for r in found] == [root.id, *siblings[141:160]]
+    assert next(r for r in found if r.step == 0).omitted == 282
+
+
+def test_three_hundred_children_keep_the_first_positions_rather_than_ids(content):
+    api = Content(content, actor="writer")
+    focus = api.put("note")
+    children = [
+        new(content, type="piece", root=focus.id, pos=300 - i) for i in range(300)
+    ]
+    found = api.get(focus.id, view="fisheye", depth=1, limit=20)
+    assert [r.id for r in found] == [focus.id, *reversed(children[-19:])]
+    assert found[0].omitted == 281
+
+
+def test_three_hundred_links_each_way_keep_the_newest_endpoints(content):
+    api = Content(content, actor="writer")
+    focus = api.put("note")
+    endpoints = []
+    for _ in range(300):
+        outgoing, incoming = new(content), new(content)
+        api.link(focus.id, "cites", outgoing)
+        api.link(incoming, "cites", focus.id)
+        endpoints.extend([(outgoing, "cites"), (incoming, "cited-by")])
+    # All timestamps tie, so both bounded direction scans must break ties by id.
+    content.execute("UPDATE core.link SET created_at = '2026-01-01'::timestamptz")
+    edges = content.execute(
+        "SELECT id, via FROM core._content_edges(%s, 20)", (focus.id,)
+    ).fetchall()
+    assert set(edges) == set(endpoints[-40:]) and len(edges) == 40
+    found = api.get(focus.id, view="fisheye", depth=1, limit=20)
+    assert {(r.id, r.via) for r in found if r.step} == set(endpoints[-19:])
+    assert found[0].omitted == 581
+
+
+def test_a_full_answer_never_expands_a_record_that_lost_the_limit(content):
+    api = Content(content, actor="writer")
+    focus, excluded, kept, behind = [api.put("note") for _ in range(4)]
+    api.link(focus.id, "cites", excluded.id)
+    api.link(focus.id, "cites", kept.id)
+    api.link(excluded.id, "cites", behind.id)
+    # Trap expansion itself: output assertions alone cannot detect wasted work.
+    content.execute(
+        "ALTER FUNCTION core._content_edges(bigint, integer) RENAME TO _content_edges_checked"
+    )
+    content.execute("""
+        CREATE FUNCTION core._content_edges(focus bigint, n integer)
+        RETURNS TABLE (id bigint, via text, tree boolean, stamp timestamptz, edge bigint, pos double precision)
+        LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+        BEGIN
+            IF EXISTS (SELECT 1 FROM core.record AS r WHERE r.id = $1 AND r.title = 'excluded') THEN
+                RAISE EXCEPTION 'Expanded a record outside the answer';
+            END IF;
+            RETURN QUERY SELECT e.* FROM core._content_edges_checked($1, $2) AS e;
+        END;
+        $$
+    """)
+    content.execute(
+        "UPDATE core.record SET title = 'excluded' WHERE id = %s", (excluded.id,)
+    )
+    found = api.get(focus.id, view="fisheye", depth=2, limit=2)
+    assert [r.id for r in found] == [focus.id, kept.id]
+    assert found[0].omitted == 1
+
+
+def test_a_second_step_expands_selected_records_and_does_not_count_far_omissions(
+    content,
+):
+    api = Content(content, actor="writer")
+    focus, first, second, far, newest_far = [api.put("note") for _ in range(5)]
+    api.link(focus.id, "cites", first.id)
+    api.link(focus.id, "cites", second.id)
+    api.link(first.id, "cites", far.id)
+    api.link(second.id, "cites", newest_far.id)
+    found = api.get(focus.id, view="fisheye", depth=2, limit=4)
+    assert {(r.id, r.step) for r in found} == {
+        (focus.id, 0),
+        (first.id, 1),
+        (second.id, 1),
+        (newest_far.id, 2),
+    }
+    assert found[0].omitted == 0
+
+
+def test_omissions_deduplicate_tree_links_directions_and_replacement_endpoints(content):
+    api = Content(content, actor="writer")
+    root = api.put("note")
+    focus, sibling, child = [api.put("piece", under=root.id) for _ in range(3)]
+    api.edit(child.id, parent=focus.id)
+    old, current, retired = [api.put("note") for _ in range(3)]
+    for target in [root.id, sibling.id, child.id, old.id, current.id, retired.id]:
+        api.link(focus.id, "cites", target)
+        api.link(target, "cites", focus.id)
+    replace(content, olds=[old.id], news=[current.id], actor="writer")
+    retire(content, ids=[retired.id], actor="writer")
+    found = api.get(focus.id, view="fisheye", depth=1, limit=1)
+    assert len(found) == 1 and found[0].omitted == 4
+
+
+def test_batch_checked_ancestors_stop_at_the_first_unreadable_parent(grouped):
+    api = Content(grouped, actor="writer")
+    above = api.put("note", owner="editor")
+    hidden = api.put("note", parent=above.id, owner="writer")
+    focus = api.put("note", parent=hidden.id, owner="editor")
+    viewer = Content(grouped, actor="editor", viewer="editor", groups=[])
+    found = viewer.get(focus.id, view="fisheye", depth=3)
+    assert [r.id for r in found] == [focus.id]
+    assert found[0].omitted == 2

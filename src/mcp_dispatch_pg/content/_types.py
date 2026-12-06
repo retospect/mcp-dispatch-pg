@@ -61,6 +61,11 @@ class Record:
     near: int | None = None
     via: str | None = None
     omitted: int = 0
+    """Live one-step neighbours absent from the answer; an upper bound with groups.
+
+    Includes the ancestor chain, excludes more distant records and is zero
+    except on a fisheye focus. Counts distinct successors without group checks.
+    """
 
 
 @dataclass(frozen=True)
