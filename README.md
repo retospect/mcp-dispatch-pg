@@ -89,7 +89,7 @@ first; the public content wrappers take the other arguments by keyword.
 | `core.derive(record bigint, of_hash bytea, actor text, summary text=NULL, kind text=NULL, terms text[]=NULL, numbers numeric[]=NULL, vector public.vector=NULL, embedder text=NULL, part text=NULL) -> boolean` | Store each supplied complete group for the current source hash, returning whether anything was stored. |
 | `core.work_take(artifact text, h core.holder, n integer, lease interval) -> SETOF core.work` | Claim due work for a holder; commit the claim before starting slow work. |
 | `core.work_done(record bigint, artifact text, h core.holder, error text=NULL, retry_at timestamptz=NULL) -> boolean` | Complete a held claim, or requeue/park it with an error and optional retry time. |
-| `core.sweep(actor text, older_than interval=interval '1 day', retired_after jsonb='{}', n integer=1000) -> TABLE (blob_paths text[], blobs bigint, tags bigint, records bigint)` | Collect expired tags, retired records past supplied type ages, then unused blobs. |
+| `core.sweep(actor text, older_than interval=interval '1 day', n integer=1000) -> TABLE (blob_paths text[], blobs bigint, tags bigint, records bigint)` | Collect expired tags, retired records past their registered type ages, then unused blobs. |
 | `core.purge(ids bigint[], actor text) -> bigint[]` | Physically remove purge-enabled records and their dependent content. |
 | `core.index(type text, embedder text) -> text` | Build or reuse a vector index in a separate transaction after bulk loading. |
 | `core.grant("group" bigint, actor text, grantee text, mode text, expect text=NULL) -> boolean` | Change one versioned group grant with an optional expected hash. |
@@ -115,11 +115,16 @@ It validates group completeness before writing; each writer keeps its source-has
 guard and dependent work routing. All supplied groups run in the same caller
 transaction. A stale, missing, retired or historical source stores nothing.
 
-`sweep` takes `retired_after` as a JSON object mapping purge-enabled type slugs
-to nonnegative interval strings, for example `{"cache": "30 days"}`. Types have
-no stored retention duration; the caller owns this policy. An omitted or empty
-map collects no retired records. `older_than` is the minimum unused-blob age;
-`n` bounds expired taggings, blobs, and selected retired things **per type**.
+`core.type.retired_after` is the automatic retention interval for retired things.
+NULL (the default) keeps them indefinitely. Register a nonnegative interval on a
+purge-enabled type, for example `UPDATE core.type SET retired_after = interval
+'30 days' WHERE slug = 'cache'`. A constraint requires `purge=true` whenever
+retention is set. `purge` remains the gate for explicit physical removal;
+`retired_after` is the single stored automatic-retention policy. The type's
+pieces and versions are removed along with the selected thing, even when their
+own types have no retention. `sweep` no longer takes a caller policy. `older_than`
+is the minimum unused-blob age; `n` bounds expired taggings, blobs, and selected
+retired things **per type**.
 The single returned row is `blob_paths text[], blobs bigint, tags bigint,
 records bigint`: paths of removed external blobs, the total removed blobs
 (including inline ones), expired taggings removed, and all purged record rows
@@ -162,8 +167,8 @@ Position allocation requires READ
 COMMITTED, as do the existing position wrappers.
 
 ```python
-get(handles, *, follow=True, bytes=False, mark=None)
-find(*, types=None, q=None, by="both", near=None,
+get(handles, *, view="full", depth=2, limit=60, follow=True, bytes=False, mark=None)
+find(*, view="full", types=None, q=None, by="both", near=None,
      tags=(), without=(), under=None, parent=None, owner=None, where=None,
      since=None, until=None, among=None, retired=False,
      order=None, limit=20, offset=0, count=False, mark=None)
@@ -196,11 +201,63 @@ state(id, key, value)
 
 The frozen `Record` carries `id`, `handle`, `type`, `title`, `text`, `data`,
 `root`, `parent`, `pos`, `owner`, creation/edit metadata, `retired_at`,
-`replaced_by`, `hash`, `blob`, `bytes`, direct `tags`, `state`, `rank` and `snippet`.
+`replaced_by`, `hash`, `blob`, `bytes`, direct `tags`, `state`, `rank`, `snippet`, `summary`, `keywords`, `level`, `step`, `near`,
+`via` and `omitted`.
 Tags and state are each fetched in one batch. `hash` and `blob` are SHA-256 bytes;
 `expect` takes the returned `hash`. `Conflict.current` carries the current readable
 Record after the failed operation has rolled back. The hash guards content;
 placement, tags and state do not participate in it.
+
+`get` and `find` accept `view="full"` (the default), `"summary"` or `"keywords"`.
+Full returns the original text, with `summary=None` and empty `keywords`.
+Summary returns no text and selects the `core.summary.kind` named by the type's
+nullable `core.type.summary` column. Without that stored form it returns the
+title followed by a newline and at most the first 240 characters of text, cut
+at a word boundary. Empty components are omitted. `level` is still `"summary"`;
+there is no provenance flag because both are the type's presentation at this
+level. Keywords returns no text or summary and the stored terms, or an empty
+list. Tags, data, state and other metadata are carried at every level. To supply
+all three levels, a host registers `core.type.summary`, writes record text, and
+uses `derive` with that summary kind and with keyword terms/numbers for the
+current content hash. Types are registered directly in host migrations; there
+is no type-registration function.
+
+`get(handles, view="fisheye", depth=2, limit=60)` returns one flat neighbourhood
+per requested handle, in input order. `near` identifies the requested id (before
+following its replacement), `step` is the smallest distance, and `via` is
+`parent`, `child`, `sibling` or the oriented link type (the inverse name when
+registered). Step 0 is full, step 1 is summary, and steps 2–3 are keywords.
+Tree and resolved link edges are followed in both directions. The starting
+record's entire ancestor chain, siblings and children are step 1; top-level
+pieces are children of their containing thing. Unreadable, retired and version
+records are excluded and cannot open paths. Replaced endpoints are followed.
+`follow=False` keeps the starting id, so a retired starting record is omitted.
+
+Depth is 1–3; the positive per-start limit includes step 0. Selection keeps
+nearer steps first, then tree neighbours before links: ancestors, the closest
+siblings by position, then children and other tree neighbours. Links are
+selected newest first, breaking ties by descending link id. Each neighbourhood
+is displayed with ancestors from the top, then the starting record among its
+siblings in document order, children in order, remaining tree neighbours,
+then linked records by step and link type. Each record appears once per
+neighbourhood. On step 0, `omitted` counts eligible records excluded by the
+limit; it is zero on other rows and outside fisheye. `step`, `near` and `via`
+are None outside fisheye. Attention marks only the distinct step-0 records.
+`find(view="fisheye")` is refused; pass the found ids to `get`.
+
+The walk is one SQL call with one materialized membership set and deduplicated
+breadth-first frontiers. Exact omission counts require inspecting all reachable
+records through the requested depth: the output limit is not a scan budget.
+A start with 10,000 siblings or 5,000 links scans those indexed neighbours and
+expands each distinct reachable record at most once, without enumerating paths.
+Only the selected records' projected content crosses the connection.
+Nonempty `get`, including fisheye, uses five batch statements (resolve, read,
+type codes, tags, state); unranked `find` uses four. Blob bytes add one and a mark
+adds one. An idle non-autocommit connection adds one transaction-opening query.
+Ranked find retains its existing fixed set of ranking statements; projection
+adds no statements. Empty results skip metadata reads. Summary/keyword
+projections, including fallback excerpts, run in SQL and never transfer full
+source texts or tsvectors. No row or table write locks are taken by the walk.
 
 `blob` input is raw bytes, stored with media `application/octet-stream`, or the
 64-character hexadecimal hash of an existing blob (`record.blob.hex()`). This
@@ -238,7 +295,27 @@ serves every declared key; no per-key index or registry writer is added.
 An embedder implements `name: str` and
 `__call__(texts: list[str]) -> Sequence[Sequence[float]]`, returning one vector
 per text with the dimensions registered under that name in `core.embedder`.
-Content embeds `[q]` once. Word ranking uses English web search; meaning ranking
+With embed supplied, `put` and edits that change title or text also embed records
+whose type lists the `vector` artifact in `core.type.derive` (including
+`vector@prerequisite`). They embed the nonempty title and text joined by a blank
+line in one call, then store part `body` through `core.derive` with the embedder's
+name and the saved record hash. Empty content gets no vector. The write completes
+its vector work item in the same transaction; summary and keyword work keeps its
+existing routing. If embed raises, returns the wrong number of vectors or returns
+the wrong vector length, `EmbedFailed` carries the exception in `cause` and
+`__cause__`, and the entire operation rolls back to its savepoint.
+
+Every title or text change removes what was derived from the earlier wording:
+all vectors with earlier source hashes across parts and embedders, including
+legacy vectors with a 32-byte zero hash, and the record's summaries and keywords.
+This also happens without embed: the edited record remains findable by words and
+becomes findable by meaning again when a worker derives a current vector; the
+summary view answers the excerpt until a summary is derived again. A data or blob
+edit changes the record hash and not the wording: its body vectors move to the
+new hash, its vector work is finished, and no embedder is called; summaries and
+keywords stay. Placement edits change nothing derived.
+
+For query ranking, Content embeds `[q]` once. Word ranking uses English web search; meaning ranking
 requires embed. Both uses reciprocal rank fusion with constant 60, fetching each
 list to `max(4 * (limit + offset), 50)`, and falls back to words without embed.
 Ranks are word rank, cosine similarity (`1 - distance`), or the fusion score.

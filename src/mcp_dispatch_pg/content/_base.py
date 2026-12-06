@@ -54,6 +54,7 @@ class _Context:
         self._viewer = viewer
         self._groups = None if groups is None else list(groups)
         self._embed = embed
+        self._view = "full"
 
     @contextmanager
     def _scope(self) -> Iterator[None]:
@@ -67,7 +68,25 @@ class _Context:
         with self._connection.transaction():
             yield
 
+    @contextmanager
+    def _projection(self, view: str) -> Iterator[None]:
+        previous = self._view
+        self._view = view
+        try:
+            yield
+        finally:
+            self._view = previous
+
     def _raw(self, ids: Sequence[int], *, follow: bool = False) -> list[read.Record]:
+        if self._view != "full":
+            return read._content_get_view(
+                self._connection,
+                ids=ids,
+                view=self._view,
+                viewer=self._viewer,
+                groups=self._groups,
+                follow=follow,
+            )
         return [
             hit.record
             for hit in read.get(
@@ -146,9 +165,17 @@ class _Context:
                 state=dict(state[r.id]),
                 rank=None if ranks is None else ranks.get(r.id),
                 snippet=None if snippets is None else snippets.get(r.id),
+                summary=r.summary if isinstance(r, read._ViewRecord) else None,
+                keywords=list(r.keywords) if isinstance(r, read._ViewRecord) else [],
+                level=r.level if isinstance(r, read._ViewRecord) else "full",
+                step=r.step if isinstance(r, read._ViewRecord) else None,
+                near=r.near if isinstance(r, read._ViewRecord) else None,
+                via=r.via if isinstance(r, read._ViewRecord) else None,
+                omitted=r.omitted if isinstance(r, read._ViewRecord) else 0,
             )
             for r in rows
         ]
         if what is not None:
-            attention.attend(self._connection, records=ids, what=what)
+            marked = list(dict.fromkeys(r.id for r in records if r.step in (None, 0)))
+            attention.attend(self._connection, records=marked, what=what)
         return records

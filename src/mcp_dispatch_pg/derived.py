@@ -9,6 +9,49 @@ from psycopg import Connection
 from .record import _call
 
 
+def _content_vector_dim(
+    connection: Connection[Any], *, type: str, embedder: str
+) -> int | None:
+    """Read the registered dimension only for types deriving vectors."""
+    value = _call(
+        connection, "SELECT core._content_vector_dim(%s, %s)", (type, embedder)
+    )
+    return None if value is None else int(value)
+
+
+def _content_derived_prune(
+    connection: Connection[Any], *, record: int, of_hash: bytes
+) -> None:
+    """Remove vectors, summaries and keywords of the earlier wording."""
+    _call(
+        connection,
+        "SELECT core._content_derived_prune(%s, %s)",
+        (record, of_hash),
+    )
+
+
+def _content_vector_carry(
+    connection: Connection[Any], *, record: int, from_hash: bytes, of_hash: bytes
+) -> None:
+    """Move body vectors of unchanged wording to the record's new hash."""
+    _call(
+        connection,
+        "SELECT core._content_vector_carry(%s, %s, %s)",
+        (record, from_hash, of_hash),
+    )
+
+
+def _content_vector_done(
+    connection: Connection[Any], *, record: int, of_hash: bytes
+) -> None:
+    """Finish vector work satisfied inside the content write transaction."""
+    _call(
+        connection,
+        "SELECT core._content_vector_done(%s, %s)",
+        (record, of_hash),
+    )
+
+
 def summary_put(
     connection: Connection[Any],
     *,

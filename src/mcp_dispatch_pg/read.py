@@ -406,12 +406,96 @@ def _content_find(
     skip: int,
     viewer: str | None,
     groups: Sequence[int] | None,
+    view: str = "full",
 ) -> list[Record]:
+    if view != "full":
+        return _content_find_view(
+            connection,
+            filters=filters,
+            order=order,
+            n=n,
+            skip=skip,
+            viewer=viewer,
+            groups=groups,
+            view=view,
+        )
     rows = connection.execute(
         "SELECT * FROM core._content_find(%s, %s, %s, %s, %s, %s::bigint[])",
         (_json(filters), order, n, skip, viewer, _array(groups)),
     ).fetchall()
     return [Record(*row) for row in rows]
+
+
+@dataclass(frozen=True)
+class _ViewRecord(Record):
+    summary: str | None
+    keywords: list[str]
+    level: str
+    step: int | None = None
+    near: int | None = None
+    via: str | None = None
+    omitted: int = 0
+
+
+def _content_get_view(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    view: str,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+    follow: bool,
+) -> list[Record]:
+    rows = connection.execute(
+        "WITH hits AS MATERIALIZED ("
+        "SELECT (h.record).id, h.ordinality AS ord "
+        "FROM core.get(%s::bigint[], %s, %s::bigint[], %s) WITH ORDINALITY AS h), "
+        "batch AS (SELECT COALESCE(pg_catalog.array_agg(h.id ORDER BY h.ord), '{}'::bigint[]) AS ids FROM hits AS h) "
+        "SELECT (p.record).*, p.summary, p.keywords FROM batch AS b "
+        "CROSS JOIN LATERAL core._content_level(b.ids, pg_catalog.array_fill(%s::text, ARRAY[pg_catalog.cardinality(b.ids)])) AS p",
+        (list(ids), viewer, _array(groups), follow, view),
+    ).fetchall()
+    return [_ViewRecord(*(*row, view)) for row in rows]
+
+
+def _content_find_view(
+    connection: Connection[Any],
+    *,
+    filters: JSON,
+    order: str | None,
+    n: int,
+    skip: int,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+    view: str,
+) -> list[Record]:
+    rows = connection.execute(
+        "WITH hits AS MATERIALIZED (SELECT h.id, h.ordinality AS ord "
+        "FROM core._content_find(%s, %s, %s, %s, %s, %s::bigint[]) WITH ORDINALITY AS h), "
+        "batch AS (SELECT COALESCE(pg_catalog.array_agg(h.id ORDER BY h.ord), '{}'::bigint[]) AS ids FROM hits AS h) "
+        "SELECT (p.record).*, p.summary, p.keywords FROM batch AS b "
+        "CROSS JOIN LATERAL core._content_level(b.ids, pg_catalog.array_fill(%s::text, ARRAY[pg_catalog.cardinality(b.ids)])) AS p",
+        (_json(filters), order, n, skip, viewer, _array(groups), view),
+    ).fetchall()
+    return [_ViewRecord(*(*row, view)) for row in rows]
+
+
+def _content_around(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    depth: int,
+    n: int,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+    follow: bool,
+) -> list[Record]:
+    rows = connection.execute(
+        "SELECT (h.record).*, h.summary, h.keywords, h.level, h.step, h.near, h.via, h.omitted "
+        "FROM core._content_around(%s::bigint[], %s, %s, %s, %s::bigint[], %s) AS h",
+        (list(ids), depth, n, viewer, _array(groups), follow),
+    ).fetchall()
+    return [_ViewRecord(*row) for row in rows]
 
 
 def _content_count(

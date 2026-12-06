@@ -1,7 +1,7 @@
 """Request content values and the host's embedding contract."""
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Protocol
 
@@ -54,6 +54,13 @@ class Record:
     state: dict[str, JSON]
     rank: float | None = None
     snippet: str | None = None
+    summary: str | None = None
+    keywords: list[str] = field(default_factory=list)
+    level: str = "full"
+    step: int | None = None
+    near: int | None = None
+    via: str | None = None
+    omitted: int = 0
 
 
 @dataclass(frozen=True)
@@ -90,3 +97,11 @@ class Conflict(RecordConflict):
     def __init__(self, current: Record) -> None:
         super().__init__("Record conflict: merge with current and retry with its hash")
         self.current = current
+
+
+class EmbedFailed(Exception):
+    """Embedding failed; the content operation has been rolled back."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__("Embedding failed; fix the embedder and retry the write")
+        self.cause = cause

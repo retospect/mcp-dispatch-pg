@@ -3,17 +3,49 @@
 from collections.abc import Sequence
 from typing import cast
 
-from .. import alias, position, read, record
+from .. import alias, derived, position, read, record
 from .. import blob as blobs
 from .. import link as links
 from .. import state as states
 from .. import tag as tags
 from ..record import JSON
 from ._base import _Context, _ids
-from ._types import KEEP, Conflict, Record, _Keep
+from ._types import KEEP, Conflict, EmbedFailed, Record, _Keep
 
 
 class _Writes(_Context):
+    def _write_vector(self, subject: Record) -> None:
+        if self._embed is None or not (subject.title or subject.text):
+            return
+        name = self._embed.name
+        dim = derived._content_vector_dim(
+            self._connection, type=subject.type, embedder=name
+        )
+        if dim is None:
+            return
+        text = "\n\n".join(value for value in (subject.title, subject.text) if value)
+        try:
+            embedded = self._embed([text])
+            if len(embedded) != 1:
+                raise ValueError("Return one vector per text from embed")
+            vector = embedded[0]
+            if len(vector) != dim:
+                raise ValueError(f"Return a vector of length {dim} from embed")
+        except Exception as cause:
+            raise EmbedFailed(cause) from cause
+        derived.derive(
+            self._connection,
+            record=subject.id,
+            of_hash=subject.hash,
+            actor=self._actor,
+            vector=vector,
+            embedder=name,
+            part="body",
+        )
+        derived._content_vector_done(
+            self._connection, record=subject.id, of_hash=subject.hash
+        )
+
     def _blob(self, value: bytes | str | None) -> bytes | None:
         if isinstance(value, bytes):
             return blobs.blob_put(
@@ -115,7 +147,9 @@ class _Writes(_Context):
                     record=id,
                     actor=self._actor,
                 )
-            return self._result(id)
+            result = self._result(id)
+            self._write_vector(result)
+            return result
 
     def edit(
         self,
@@ -174,7 +208,20 @@ class _Writes(_Context):
                 )
                 if not isinstance(parent, _Keep) or not isinstance(after, _Keep):
                     self._move(current, parent, after)
-                return self._result(id)
+                result = self._result(id)
+                if result.title != current.title or result.text != current.text:
+                    derived._content_derived_prune(
+                        self._connection, record=id, of_hash=result.hash
+                    )
+                    self._write_vector(result)
+                elif result.hash != current.hash:
+                    derived._content_vector_carry(
+                        self._connection,
+                        record=id,
+                        from_hash=current.hash,
+                        of_hash=result.hash,
+                    )
+                return result
         except record.Conflict:
             with self._scope():
                 current_record = self._result(id)

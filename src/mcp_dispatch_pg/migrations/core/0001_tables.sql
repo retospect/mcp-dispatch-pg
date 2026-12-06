@@ -41,6 +41,8 @@ CREATE TABLE core.type (
     module text NOT NULL,
     history boolean NOT NULL DEFAULT false,
     purge boolean NOT NULL DEFAULT false,
+    summary text,
+    retired_after interval CHECK (retired_after IS NULL OR (purge AND retired_after >= interval '0')),
     fields jsonb,
     derive text[] NOT NULL DEFAULT '{}',
     parents text[]
