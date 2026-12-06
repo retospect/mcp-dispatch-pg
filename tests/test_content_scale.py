@@ -17,6 +17,7 @@ from psycopg.types.json import Jsonb
 
 from mcp_dispatch_pg import Content, Runner
 from mcp_dispatch_pg.search import _content_nearest, index
+from tests.content import fill_embedding_parts
 from tests.content_api import FixedEmbed
 
 pytestmark = [pytest.mark.slow, pytest.mark.timeout(180)]
@@ -33,15 +34,7 @@ def test_an_unindexed_partition_ranks_at_twenty_thousand_rows_and_refuses_above_
     )
     api = Content(content, actor="writer", embed=FixedEmbed())
     made = api.put("note", text="fox")
-    content.execute(
-        """
-        INSERT INTO core.embedding (record, embedder, part, vector, of_hash, type, root)
-        SELECT r.id, %s, 'part-' || g, '[1,0,0]'::public.vector, r.hash, r.type, r.id
-        FROM core.record AS r CROSS JOIN pg_catalog.generate_series(1, 20000) AS s(g)
-        WHERE r.id = %s
-        """,
-        (stored_embedder, made.id),
-    )
+    fill_embedding_parts(content, made.id, embedder=stored_embedder)
     started = perf_counter()
     assert [r.id for r in api.find(q="fox", by="meaning")] == (
         [made.id] if stored_embedder == "small" else []

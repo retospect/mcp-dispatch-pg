@@ -22,6 +22,7 @@ from mcp_dispatch_pg.record import (
     restore,
     retire,
 )
+from mcp_dispatch_pg.registry import type_put
 
 
 @pytest.fixture
@@ -254,6 +255,47 @@ def test_put_accepts_a_thing_parent_and_checks_its_type(connection):
     parent = new(connection)
     child = new(connection, type="restricted", parent=parent)
     assert row(connection, child)["root"] is None
+
+
+def test_a_standalone_type_can_be_put_edited_retired_and_restored(connection):
+    type_put(connection, slug="alone", code="al", module="test", parents=[])
+    id = new(connection, type="alone", text="first")
+    assert row(connection, id)["root"] is None
+    assert row(connection, id)["parent"] is None
+    assert edit(connection, id=id, actor="editor", text="second")
+    assert retire(connection, ids=[id], actor="writer") == [id]
+    assert restore(connection, ids=[id], actor="editor") == [id]
+    assert row(connection, id)["text"] == "second"
+    assert row(connection, id)["retired_at"] is None
+
+
+@pytest.mark.parametrize("action", ["put", "move"])
+@pytest.mark.parametrize("placement", ["root", "parent", "root_and_parent"])
+def test_a_standalone_type_refuses_a_root_or_parent_without_writing(
+    connection, action, placement
+):
+    type_put(connection, slug="alone", code="al", module="test", parents=[])
+    root = new(connection)
+    parent = new(connection, type="piece", root=root)
+    id = new(connection, type="alone")
+    args = {
+        "root": {"root": root},
+        "parent": {"parent": root},
+        "root_and_parent": {"root": root, "parent": parent},
+    }[placement]
+    before = snapshot(connection)
+    with (
+        pytest.raises(
+            psycopg.errors.RaiseException,
+            match="stands alone; pass neither root nor parent",
+        ),
+        connection.transaction(),
+    ):
+        if action == "put":
+            new(connection, type="alone", **args)
+        else:
+            move(connection, id=id, actor="editor", **args)
+    assert snapshot(connection) == before
 
 
 @pytest.mark.parametrize(
@@ -1471,6 +1513,87 @@ def test_a_bulk_lifecycle_event_counts_only_rows_carried_with_its_subject(connec
     restore(connection, ids=[first, second], actor="writer")
     assert events(connection, first)[-1][2]["count"] == 1
     assert events(connection, second)[-1][2]["count"] == 2
+
+
+@pytest.fixture
+def sibling_trees(connection):
+    trees = []
+    for _ in range(2):
+        tree = []
+        parent = None
+        for _ in range(3):
+            thing = new(connection, parent=parent, text="keep")
+            piece = new(connection, type="piece", root=thing, text="keep")
+            nested = new(
+                connection, type="piece", root=thing, parent=piece, text="keep"
+            )
+            tree.extend([thing, piece, nested])
+            parent = thing
+        trees.append(tree)
+    return trees
+
+
+@pytest.mark.parametrize("below", [False, True])
+def test_retire_selects_only_the_named_tree_and_counts_its_carried_rows(
+    connection, sibling_trees, below
+):
+    first, sibling = sibling_trees
+    selected = first if below else first[:3]
+    untouched = sibling + [id for id in first if id not in selected]
+    before = {id: row(connection, id) for id in untouched}
+    assert (
+        retire(connection, ids=[first[0], first[0]], actor="writer", below=below)
+        == selected
+    )
+    assert all(row(connection, id)["retired_at"] is not None for id in selected)
+    assert {id: row(connection, id) for id in untouched} == before
+    assert events(connection, first[0])[-1] == (
+        "retire",
+        "writer",
+        {"count": len(selected) - 1},
+    )
+    assert retire(connection, ids=[first[0]], actor="writer", below=below) == []
+
+
+@pytest.mark.parametrize("below", [False, True])
+def test_restore_selects_only_named_things_and_their_co_retired_pieces(
+    connection, sibling_trees, below
+):
+    first, sibling = sibling_trees
+    selected = first if below else first[:3]
+    named = [first[6], first[0], first[3]] if below else [first[0]]
+    retire(connection, ids=[first[0]], actor="writer", below=below)
+    retire(connection, ids=[sibling[0]], actor="writer", below=True)
+    untouched = sibling + [id for id in first if id not in selected]
+    before = {id: row(connection, id) for id in untouched}
+    expected = named + sorted(set(selected) - set(named))
+    assert restore(connection, ids=[*named, named[0]], actor="editor") == expected
+    assert all(row(connection, id)["retired_at"] is None for id in selected)
+    assert {id: row(connection, id) for id in untouched} == before
+    for id in named:
+        assert events(connection, id)[-1] == ("restore", "editor", {"count": 2})
+
+
+@pytest.mark.parametrize("below", [False, True])
+def test_blank_selects_only_named_things_pieces_and_versions_in_one_tree(
+    connection, sibling_trees, below
+):
+    first, sibling = sibling_trees
+    selected = first if below else first[:3]
+    for id in first + sibling:
+        edit(connection, id=id, actor="editor", text="changed")
+    history = [versions(connection, id)[0][0]["id"] for id in selected]
+    named = [first[6], first[0], first[3]] if below else [first[0]]
+    retire(connection, ids=[first[0]], actor="writer", below=below)
+    untouched = sibling + [id for id in first if id not in selected]
+    untouched += [versions(connection, id)[0][0]["id"] for id in untouched]
+    before = {id: row(connection, id) for id in untouched}
+    expected = named + sorted((set(selected) | set(history)) - set(named))
+    assert blank(connection, ids=[*named, named[0]], actor="editor") == expected
+    assert all(row(connection, id)["text"] is None for id in expected)
+    assert {id: row(connection, id) for id in untouched} == before
+    for id in named:
+        assert events(connection, id)[-1] == ("blank", "editor", {"count": 5})
 
 
 def test_an_inflight_retirement_blocks_a_new_piece_until_its_caller_finishes(

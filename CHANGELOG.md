@@ -1,5 +1,18 @@
 # Changelog
 
+## 0.1.1
+
+Meaning searches with a type filter could be refused because an unrelated
+embedding partition was large and unindexed. Empty `parents` now declares a
+stand-alone type, and broad meaning searches use the transitive parent-type
+registry to visit only possible containing partitions; unrestricted types still
+visit every partition. A host that wants the pruning for a type
+registers it with `parents = '{}'`.
+
+Retiring a small tree could scan millions of unrelated records. Retirement,
+restoration and blanking now select targets through separate indexed joins
+combined with `UNION`, preserving returned order, events and carried counts.
+
 ## 0.1.0
 
 - Add `Content.link_types()` with frozen, complete link-type definitions in slug order.

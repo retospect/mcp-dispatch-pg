@@ -162,8 +162,8 @@ def test_every_core_function_is_an_invoker_with_a_local_catalog_path(content):
 
 def test_shipped_definitions_have_exactly_the_public_signatures():
     directory = Path(__file__).parents[1] / "src/mcp_dispatch_pg/migrations/core"
-    definitions = []
-    for path in directory.glob("*.sql"):
+    definitions = {}
+    for path in sorted(directory.glob("*.sql")):
         for match in re.finditer(
             r"CREATE (?:OR REPLACE )?FUNCTION core\.(\w+)\((.*?)\)\s*RETURNS\s+(.*?)\s*LANGUAGE",
             path.read_text(encoding="utf-8"),
@@ -181,9 +181,15 @@ def test_shipped_definitions_have_exactly_the_public_signatures():
             result = re.sub(r"\s+", " ", result).replace("TABLE (", "TABLE(")
             result = result.replace("timestamptz", "timestamp with time zone")
             defaults = sum(" DEFAULT " in arg for arg in args)
-            definitions.append((function_name, (identity, defaults, result)))
+            # CREATE OR REPLACE with the same identity replaces a declaration.
+            # Keep overloads distinct so the pinned count still rejects them.
+            identity_types = tuple(arg.split(" ", 1)[1] for arg in identity.split(", "))
+            definitions[function_name, identity_types] = (
+                function_name,
+                (identity, defaults, result),
+            )
     assert len(definitions) == 27
-    assert dict(definitions) == PUBLIC
+    assert dict(definitions.values()) == PUBLIC
 
 
 def test_tag_adds_and_removes_with_the_same_verb(content):

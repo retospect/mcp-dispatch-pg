@@ -87,7 +87,7 @@ first; the public content wrappers take the other arguments by keyword.
 | `core.name(scheme text, value text, record bigint, actor text, move boolean=false, remove boolean=false) -> boolean` | Register or move an alias, or remove it with remove=true, reporting a change. |
 | `core.state(key text, value jsonb, record bigint=NULL) -> boolean` | Set a state key or remove it with SQL NULL; JSON null remains a value. |
 | `core.states(key text, record bigint=NULL, prefix boolean=false) -> SETOF core._state_value(key text, value jsonb)` | Read exact or dot-delimited state keys in key order. |
-| `core.type_put(slug text, code text, module text, history boolean=false, purge boolean=false, summary text=NULL, retired_after interval=NULL, fields jsonb=NULL, derive text[]='{}', parents text[]=NULL) -> boolean` | Register a complete type definition; equal rows do nothing, changes require the same module. |
+| `core.type_put(slug text, code text, module text, history boolean=false, purge boolean=false, summary text=NULL, retired_after interval=NULL, fields jsonb=NULL, derive text[]='{}', parents text[]=NULL) -> boolean` | Register a complete type definition; equal rows do nothing, changes require the same module. `parents=NULL` permits any placement, `'{}'` requires neither root nor parent, and a non-empty list requires a root or parent of a listed type. |
 | `core.link_type_put(slug text, inverse text=NULL, symmetrical boolean=false, acyclic boolean=false, single boolean=false, src_types text[]=NULL, dst_types text[]=NULL) -> boolean` | Register a complete link type definition, with ownership inferred from its endpoint types. |
 | `core.derive(record bigint, of_hash bytea, actor text, summary text=NULL, kind text=NULL, terms text[]=NULL, numbers numeric[]=NULL, vector public.vector=NULL, embedder text=NULL, part text=NULL) -> boolean` | Store each supplied complete group for the current source hash, returning whether anything was stored. |
 | `core.work_take(artifact text, h core.holder, n integer, lease interval) -> SETOF core.work` | Claim due work for a holder; commit the claim before starting slow work. |
@@ -385,10 +385,17 @@ when `under` selects one document, or when additional filters select at most
 keeps exact work bounded while covering selective owner, tag, parent and time
 filters. Searches with only type filters skip the record probe. The exact
 paths materialize only the selected set and look up its vectors by record.
-Other meaning searches issue one ordered query per physical embedding
-partition, including the shared partition, using HNSW wherever its index is ready;
+Other meaning searches issue one ordered query per possible physical embedding
+partition, including the shared partition when applicable, using HNSW wherever its index is ready;
 pieces are partitioned by their containing thing's type, while `types` still
-filters their own record type. Every filter and root ownership/group-membership
+filters their own record type. With `types`, the search follows the named types'
+`parents` lists transitively and visits only the partitions of the types
+reached; any unrestricted (`parents IS NULL`) type reached requires every partition.
+Hosts declare a stand-alone type with `type_put(..., parents=[])` (SQL `'{}'`),
+whose records accept neither root nor parent; without `types`, every partition is visited.
+`type_put` does not check existing records against a changed `parents`: declare
+a restriction only when the records already meet it.
+Every filter and root ownership/group-membership
 check is inside that query. Without a ready index for the requested embedder, a
 bounded probe counts at most 20,001 partition rows: at most 20,000 rows rank exactly,
 and a larger partition requires `core.index` to build its index in its own transaction.
@@ -562,9 +569,10 @@ are volatile invoker functions. Helpers beginning `_record_` do not write
 - `put` inserts one live, non-version row and returns its generated id. `tokens`
   is stored as supplied. The root must be a live non-version thing. A parent
   must be live and non-version, belong to the supplied root, or be a thing when
-  root is NULL. Do not repeat the root as parent. If the new type has `parents`,
-  the parent (otherwise root) must have one of those types; an empty list allows
-  no placements. A type without a `parents` restriction may stand alone.
+  root is NULL. Do not repeat the root as parent. If the new type has a non-empty
+  `parents` list, the parent (otherwise root) must have one of those types.
+  An empty list requires neither root nor parent: the type stands alone only.
+  A type with `parents=NULL` has no placement restriction and may stand alone.
   Each distinct immediate artifact in the type's `derive` is enqueued through
   `work_put`; entries with prerequisites wait for their artifact writer.
 - `edit` locks an existing live row and returns whether its hash changed.

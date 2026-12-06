@@ -8,9 +8,10 @@ from psycopg.types.json import Jsonb
 
 from mcp_dispatch_pg import Content
 from mcp_dispatch_pg.derived import embedding_put
+from mcp_dispatch_pg.registry import type_put
 from mcp_dispatch_pg.search import index
 from mcp_dispatch_pg.tag import tag, tag_id
-from tests.content import new
+from tests.content import fill_embedding_parts, new
 from tests.content_api import FixedEmbed
 
 
@@ -331,3 +332,130 @@ def test_unknown_tags_skip_statements_and_unknown_exclusions_are_dropped(ranked)
     index(connection, type="note", embedder="small")
     ids = [r.id for r in api.find(without=["topic:missing'"], q="fox", by="meaning")]
     assert ids == [close, far], ids
+
+
+@pytest.fixture
+def partitioned_meaning(content):
+    content.execute("INSERT INTO core.embedder (name, dim) VALUES ('small', 3)")
+    for kind, code in [("thing", "th"), ("other", "ot")]:
+        type_put(content, slug=kind, code=code, module="test")
+        content.execute("SELECT core._embedding_partition(%s)", (kind,))
+    api = Content(content, actor="writer", embed=FixedEmbed())
+    thing = api.put("thing", text="fox")
+    embedding_put(
+        content,
+        record=thing.id,
+        embedder="small",
+        part="body",
+        vector=[1, 0, 0],
+        of_hash=thing.hash,
+    )
+    index(content, type="thing", embedder="small")
+    other = api.put("other", text="fox")
+    fill_embedding_parts(content, other.id, n=20_001)
+    # Tighten the registry after valid stand-alone writes, so on 0.1.0 these
+    # regressions reach the partition refusal rather than the old empty-list guard.
+    for kind, code in [("thing", "th"), ("other", "ot")]:
+        type_put(content, slug=kind, code=code, module="test", parents=[])
+    return content, api, thing.id
+
+
+def test_meaning_for_a_standalone_type_skips_an_unrelated_large_partition(
+    partitioned_meaning,
+):
+    _, api, thing = partitioned_meaning
+    assert [r.id for r in api.find(types="thing", q="fox", by="meaning")] == [thing]
+
+
+@pytest.mark.parametrize("kind", [None, "note", "other"])
+def test_meaning_still_refuses_a_visited_large_unindexed_partition(
+    partitioned_meaning, kind
+):
+    _, api, _ = partitioned_meaning
+    filters = {} if kind is None else {"types": kind}
+    with pytest.raises(
+        psycopg.Error, match=r"partition core\.embedding_other row count exceeded 20000"
+    ):
+        api.find(q="fox", by="meaning", **filters)
+
+
+def test_meaning_for_a_piece_visits_its_standalone_roots_partition(
+    partitioned_meaning,
+):
+    connection, api, thing = partitioned_meaning
+    type_put(connection, slug="chip", code="ch", module="test", parents=["thing"])
+    chip = api.put("chip", under=thing, text="fox")
+    embedding_put(
+        connection,
+        record=chip.id,
+        embedder="small",
+        part="body",
+        vector=[1, 0, 0],
+        of_hash=chip.hash,
+    )
+    assert [r.id for r in api.find(types="chip", q="fox", by="meaning")] == [chip.id]
+
+
+def test_meaning_closes_parent_types_transitively_to_the_root_partition(
+    partitioned_meaning,
+):
+    connection, api, thing = partitioned_meaning
+    type_put(connection, slug="b", code="bb", module="test", parents=["thing"])
+    type_put(connection, slug="c", code="cc", module="test", parents=["b"])
+    b = api.put("b", under=thing, text="fox")
+    c = api.put("c", under=thing, parent=b.id, text="fox")
+    embedding_put(
+        connection,
+        record=c.id,
+        embedder="small",
+        part="body",
+        vector=[1, 0, 0],
+        of_hash=c.hash,
+    )
+    assert [r.id for r in api.find(types="c", q="fox", by="meaning")] == [c.id]
+
+
+def test_meaning_with_an_unrestricted_parent_still_visits_every_partition(
+    partitioned_meaning,
+):
+    connection, api, _ = partitioned_meaning
+    type_put(connection, slug="chip", code="ch", module="test", parents=["note"])
+    with pytest.raises(
+        psycopg.Error, match=r"partition core\.embedding_other row count exceeded 20000"
+    ):
+        api.find(types="chip", q="fox", by="meaning")
+
+
+def test_meaning_with_a_closed_parent_cycle_ends_and_finds_nothing(
+    partitioned_meaning,
+):
+    connection, api, _ = partitioned_meaning
+    type_put(connection, slug="b", code="bb", module="test", parents=["c"])
+    type_put(connection, slug="c", code="cc", module="test", parents=["b"])
+    assert api.find(types="b", q="fox", by="meaning") == []
+
+
+def test_meaning_visits_a_shared_root_partition_once(partitioned_meaning):
+    connection, api, _ = partitioned_meaning
+    for kind, code in [("first", "fi"), ("second", "se")]:
+        type_put(connection, slug=kind, code=code, module="test")
+    made = api.put("first", text="fox")
+    for kind, code in [("first", "fi"), ("second", "se")]:
+        type_put(connection, slug=kind, code=code, module="test", parents=[])
+    embedding_put(
+        connection,
+        record=made.id,
+        embedder="small",
+        part="body",
+        vector=[1, 0, 0],
+        of_hash=made.hash,
+    )
+    index(connection, type="first", embedder="small")
+    filters = {"types": ["first", "second", "first"]}
+    assert [r.id for r in api.find(q="fox", by="meaning", **filters)] == [made.id]
+    statement = connection.execute(
+        "SELECT core._content_nearest_query(%s, '[1,0,0]'::public.vector, 'small', 20, 0, NULL, NULL)",
+        (Jsonb(filters),),
+    ).fetchone()[0]
+    assert statement.count("FROM core.embedding_shared AS e") == 1
+    assert "core.embedding_other" not in statement
