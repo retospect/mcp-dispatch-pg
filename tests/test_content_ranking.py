@@ -1,0 +1,247 @@
+"""Bounded meaning walks preserve filtering, settings and explicit exact paths."""
+
+from datetime import UTC, datetime
+
+import psycopg
+import pytest
+from psycopg.types.json import Jsonb
+
+from mcp_dispatch_pg import Content
+from mcp_dispatch_pg.derived import embedding_put
+from mcp_dispatch_pg.search import index
+from mcp_dispatch_pg.tag import tag, tag_id
+from tests.content import new
+from tests.content_api import FixedEmbed
+
+
+@pytest.fixture
+def ranked(content):
+    content.execute("INSERT INTO core.embedder (name, dim) VALUES ('small', 3)")
+    root = new(content)
+    close = new(content, type="piece", root=root, text="fox")
+    far = new(content, type="piece", root=root, text="fox")
+    for id, vector in [(close, [1, 0, 0]), (far, [0, 1, 0])]:
+        hash = Content(content, actor="writer").get(id)[0].hash
+        embedding_put(
+            content,
+            record=id,
+            embedder="small",
+            part="body",
+            vector=vector,
+            of_hash=hash,
+        )
+    return content, root, close, far
+
+
+def test_among_and_under_select_exact_ranking_without_requiring_an_index(ranked):
+    connection, root, close, far = ranked
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    assert [r.id for r in api.find(q="fox", by="meaning", among=[close, far])] == [
+        close,
+        far,
+    ]
+    assert [r.id for r in api.find(q="fox", by="meaning", under=root)] == [close, far]
+    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
+        api.find(q="fox", by="meaning")
+    index(connection, type="note", embedder="small")
+    assert [r.id for r in api.find(q="fox", by="meaning")] == [close, far]
+
+
+def test_duplicate_parts_can_underfill_a_bounded_walk_without_an_exact_fallback(ranked):
+    connection, root, close, far = ranked
+    connection.execute(
+        """
+        SELECT core._embedding_put(r.id, 'small', 'part-' || g, '[1,0,0]'::public.vector, r.hash)
+        FROM core.record AS r CROSS JOIN pg_catalog.generate_series(1, 16) AS s(g)
+        WHERE r.id = %s
+    """,
+        (close,),
+    )
+    index(connection, type="note", embedder="small")
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    assert [r.id for r in api.find(q="fox", by="meaning", limit=2)] == [close]
+    assert [r.id for r in api.find(q="fox", by="meaning", under=root, limit=2)] == [
+        close,
+        far,
+    ]
+
+
+def test_a_walk_restores_caller_settings_after_success_and_error(ranked):
+    connection, _, _, _ = ranked
+    index(connection, type="note", embedder="small")
+    keys = [
+        "enable_seqscan",
+        "enable_bitmapscan",
+        "hnsw.iterative_scan",
+        "hnsw.max_scan_tuples",
+        "hnsw.ef_search",
+        "hnsw.scan_mem_multiplier",
+        "search_path",
+    ]
+
+    def settings():
+        return [
+            connection.execute(
+                "SELECT pg_catalog.current_setting(%s)", (key,)
+            ).fetchone()[0]
+            for key in keys
+        ]
+
+    before = settings()
+    Content(connection, actor="writer", embed=FixedEmbed()).find(q="fox", by="meaning")
+    assert settings() == before
+    with pytest.raises(psycopg.errors.DivisionByZero), connection.transaction():
+        connection.execute("""
+            SELECT * FROM core._content_vector_walk(
+                'SELECT 1::bigint, 1::bigint, ''note''::text, ''body''::text, (1.0 / 0)::double precision')
+        """)
+    assert settings() == before
+
+
+def test_quoted_filter_values_are_literals_in_every_indexed_query(ranked):
+    connection, _, _, _ = ranked
+    index(connection, type="note", embedder="small")
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    value = "writer' OR true --"
+    assert api.find(owner=value) == []
+    assert api.find(owner=value, count=True) == 0
+    assert api.find(owner=value, q="fox", by="words") == []
+    assert api.find(owner=value, q="fox", by="meaning") == []
+
+
+def test_namespace_counts_preserve_filter_text_that_resembles_sql(content):
+    api = Content(content, actor="writer")
+    value = " WHERE NOT r.version"
+    made = api.put("note", text="fox", owner=value, tags=("topic:literal",))
+    assert made.owner == value
+    assert api.find(owner=value, count="topic") == {"literal": 1}
+
+
+def test_meaning_on_an_empty_installation_returns_no_hits_without_an_index(content):
+    content.execute("INSERT INTO core.embedder (name, dim) VALUES ('small', 3)")
+    assert (
+        Content(content, actor="writer", embed=FixedEmbed()).find(q="fox", by="meaning")
+        == []
+    )
+
+
+def test_filters_rank_exactly_at_twenty_thousand_records_and_walk_above_it(ranked):
+    connection, _, close, far = ranked
+    connection.execute(
+        "UPDATE core.record SET owner = 'subset' WHERE id = ANY(%s)", ([close, far],)
+    )
+    connection.execute("""
+        INSERT INTO core.record (type, hash, created_by, owner)
+        SELECT 'note', pg_catalog.decode(pg_catalog.repeat('00', 32), 'hex'), 'writer', 'subset'
+        FROM pg_catalog.generate_series(1, 19998)
+    """)
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    hits = [r.id for r in api.find(q="fox", by="meaning", owner="subset")]
+    assert hits == [close, far], hits
+    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
+        api.find(q="fox", by="meaning", types="piece")
+    connection.execute("""
+        INSERT INTO core.record (type, hash, created_by, owner)
+        VALUES ('note', pg_catalog.decode(pg_catalog.repeat('00', 32), 'hex'), 'writer', 'subset')
+    """)
+    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
+        api.find(q="fox", by="meaning", owner="subset")
+
+
+@pytest.mark.parametrize(
+    "mode", ["plain", "words", "meaning", "count", "namespace", "point"]
+)
+def test_tags_filter_leaves_out_expired_taggings(ranked, mode):
+    connection, _, close, far = ranked
+    marker = tag_id(connection, name="topic:expiry", actor="writer")
+    tag(
+        connection,
+        records=[close],
+        tag=marker,
+        actor="writer",
+        expires_at=datetime(2000, 1, 1, tzinfo=UTC),
+    )
+    tag(connection, records=[far], tag=marker, actor="writer")
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    filters = {"tags": ["topic:expiry"]}
+    if mode == "count":
+        result = api.find(**filters, count=True)
+        assert result == 1, result
+    elif mode == "namespace":
+        result = api.find(**filters, count="topic")
+        assert result == {"expiry": 1}, result
+    elif mode == "point":
+        source = connection.execute(
+            "SELECT core._content_from(%s, NULL, NULL, true)", (Jsonb(filters),)
+        ).fetchone()[0]
+        result = connection.execute("SELECT r.id" + source).fetchall()
+        assert result == [(far,)], result
+    else:
+        query = {} if mode == "plain" else {"q": "fox", "by": mode}
+        ids = [r.id for r in api.find(**filters, **query)]
+        assert ids == [far], ids
+
+
+@pytest.mark.parametrize(
+    "mode", ["plain", "words", "meaning", "count", "namespace", "point"]
+)
+def test_without_filter_keeps_records_with_expired_taggings(ranked, mode):
+    connection, _, close, far = ranked
+    marker = tag_id(connection, name="topic:expiry", actor="writer")
+    tag(
+        connection,
+        records=[close],
+        tag=marker,
+        actor="writer",
+        expires_at=datetime(2000, 1, 1, tzinfo=UTC),
+    )
+    tag(connection, records=[far], tag=marker, actor="writer")
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    filters = {"without": ["topic:expiry"], "types": ["piece"]}
+    if mode == "count":
+        result = api.find(**filters, count=True)
+        assert result == 1, result
+    elif mode == "namespace":
+        result = api.find(**filters, count="topic")
+        assert result == {}, result
+    elif mode == "point":
+        source = connection.execute(
+            "SELECT core._content_from(%s, NULL, NULL, true)", (Jsonb(filters),)
+        ).fetchone()[0]
+        result = connection.execute("SELECT r.id" + source).fetchall()
+        assert result == [(close,)], result
+    else:
+        query = {} if mode == "plain" else {"q": "fox", "by": mode}
+        ids = [r.id for r in api.find(**filters, **query)]
+        assert ids == [close], ids
+
+
+def test_unknown_tags_skip_statements_and_unknown_exclusions_are_dropped(ranked):
+    connection, _, close, far = ranked
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    for mode in ("plain", "words", "meaning"):
+        query = {} if mode == "plain" else {"q": "fox", "by": mode}
+        result = api.find(tags=["topic:missing'"], **query)
+        assert result == [], result
+    for count, expected in [(True, 0), ("type", {}), ("topic", {})]:
+        result = api.find(tags=["topic:missing'"], count=count)
+        assert result == expected, result
+    filters = Jsonb({"tags": ["topic:missing'"]})
+    for statement in (
+        "SELECT core._content_find_query(%s, NULL, 20, 0, NULL, NULL)",
+        "SELECT core._content_words_query(%s, 'fox', 20, 0, NULL, NULL)",
+        "SELECT core._content_nearest_query(%s, '[1,0,0]'::public.vector, 'small', 20, 0, NULL, NULL)",
+        "SELECT core._content_count_query(%s, NULL, NULL, NULL)",
+    ):
+        result = connection.execute(statement, (filters,)).fetchone()[0]
+        assert result is None, result
+    source = connection.execute(
+        "SELECT core._content_from(%s, NULL, NULL)",
+        (Jsonb({"without": ["topic:missing'"]}),),
+    ).fetchone()[0]
+    assert "core.tagging" not in source, source
+    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
+        api.find(without=["topic:missing'"], q="fox", by="meaning")
+    index(connection, type="note", embedder="small")
+    ids = [r.id for r in api.find(without=["topic:missing'"], q="fox", by="meaning")]
+    assert ids == [close, far], ids

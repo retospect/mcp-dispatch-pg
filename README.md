@@ -220,8 +220,10 @@ parent, owner, inclusive creation-time bounds, containment and `among` ids.
 It selects non-version records of their own `type`, including pieces; `under`
 restricts to a thing's document body and defaults to depth-first document order.
 Tag filters require direct carried tags, consistently across rankings; unknown
-positive tags match nothing and unknown exclusions are ignored. As with the
-existing filter readers, expired unswept tags still participate in filters.
+positive tags match nothing and unknown exclusions are ignored. Expired taggings
+do not participate in Content filters or namespace counts, even before sweeping.
+Tag names resolve to record ids before query planning so selective filters can
+start from the tagging index.
 Without a query or explicit order, other finds sort newest first. Orders are
 `created`, `edited`, `title`, `pos` and their minus-prefixed reverses; null titles
 and positions sort last. Limits are 1–1000 and offsets are nonnegative.
@@ -243,15 +245,87 @@ Ranks are word rank, cosine similarity (`1 - distance`), or the fusion score.
 `near` uses that record's own stored vector; without embed it chooses the first
 embedder and part in lexical order, otherwise it uses the supplied embedder's
 first part. An unreadable near record returns no hits. Vector parts are reduced
-to the closest part per record before pagination. To preserve complete results
-through the existing nearest wrapper, this path requests every eligible vector;
-its work grows with the filtered vector set. Retiring a record removes its
-vectors, so `retired=True` cannot recover those vectors for meaning search.
+to the closest part per record before pagination.
+
+Meaning ranking is exact when `among` is supplied (including an empty array),
+when `under` selects one document, or when additional filters select at most
+20,000 readable records. A bounded probe uses the filter indexes and stops after
+20,001 matches; it counts records, including those without vectors. This cutoff
+keeps exact work bounded while covering selective owner, tag, parent and time
+filters. Searches with only type filters skip the probe and use HNSW. The exact
+paths materialize only the selected set and look up its vectors by record.
+Other meaning searches issue one ordered HNSW query per physical embedding
+partition, including the shared partition;
+pieces are partitioned by their containing thing's type, while `types` still
+filters their own record type. Every filter and root ownership/group-membership
+check is inside that query. After bulk loading, build `core.index` for the requested
+embedder on every nonempty embedding partition. This includes partitions with
+only other embedders or excluded record types: a broad search refuses a nonempty
+partition without that index, keeping the missing-index check bounded too.
+Embedders above the full-precision HNSW limit of 2,000 dimensions require an exact
+path.
+
+Each partition returns at most `4 * (limit + offset)` eligible vector parts.
+The merged window keeps the nearest part of each record, orders by distance,
+record id and part, then applies pagination. This is approximate nearest-neighbor
+search: HNSW does not guarantee exact global recall. Many parts on one record,
+zero vectors (which cosine HNSW omits), filters still selective above the cutoff,
+or an index scan's work/memory limit can produce a short or empty page. It returns
+that page without an exhaustive fallback. Use `among`, `under`, or filters
+selecting at most 20,000 records for exact ranking of a bounded set.
+Retiring a record removes its vectors, so `retired=True` cannot recover those
+vectors for meaning search.
+
+The walk uses pgvector 0.8+ `hnsw.iterative_scan=strict_order` to continue past
+filtered vectors while retaining distance order. `hnsw.ef_search=200` improves
+recall over the default, `hnsw.max_scan_tuples=50000` bounds graph exploration,
+and `hnsw.scan_mem_multiplier=4` gives selective walks more room relative to the
+caller's `work_mem`. These are transaction-local settings inside a function
+scope and restore on success or error. Sequential and bitmap scans are disabled
+in that scope to favor the ordered vector index. The graph tuple limit is
+approximate and does not include the initial search. Fourfold over-fetch allows
+several parts per record without ranking all vectors.
+
+Word ranking puts `tsv @@ websearch_to_tsquery(...)` and all filters in the same
+query so PostgreSQL can use `record_tsv_idx` (GIN). Only matching rows are ranked;
+headlines are calculated for the returned page. There is no cap on ranked matches:
+a common word can read and rank every matching row. PostgreSQL may choose a
+sequential scan when nearly every row matches. This preserves exact word rank.
+Reciprocal rank fusion still runs in Python over the two resulting lists.
 
 `count=True`, `count="type"` and `count="NAMESPACE"` each execute one SQL statement
 without fetching records and ignore query, ranking and pagination. Namespace
 counts map unexpired tag values to distinct record counts. Counts and ranking
-share the same candidates. Count calls do not stamp attention.
+share the same filter predicates. Counts aggregate directly in SQL; plain finds
+apply ordering and pagination to the filtered query without first collecting ids.
+Count calls do not stamp attention.
+
+The common filter/order shapes use these indexes. Only the first two are new;
+the others already exist and are reused.
+
+| Index | Query shape |
+| --- | --- |
+| `record_content_type_created_idx (type, created_at DESC, id DESC) INCLUDE (root, retired_at) WHERE NOT version` | Own-type newest-first pages, creation bounds and type counts, including pieces. |
+| `record_content_owner_type_idx (owner, type, created_at DESC, id DESC) WHERE NOT version` | Owner plus type, optionally newest first. |
+| `record_root_pos_idx (root, pos)` | Pieces under one thing, sibling position ordering and exact document ranking. |
+| `record_parent_idx (parent) WHERE parent IS NOT NULL` | Direct children of one parent. |
+| `tagging_tag_record_idx (tag, record)` | All records carrying a requested tag, including newest tagged pages. |
+| `tagging_pkey (record, tag)` | Direct tags and namespace counts for selected records; per-record tag predicates during a vector walk. |
+
+`tests/test_content_scale.py` loads 200,000 pieces under 2,000 things with SQL
+`generate_series`, builds both shared and dedicated HNSW indexes, and analyzes
+the tables. Expect 5-20 seconds for loading and 10-45 seconds for indexing on a
+laptop (180 seconds allowed for setup). Run it with `uv run pytest -m slow` and
+`MCP_DISPATCH_PG_TEST_URL` set; slow tests are deselected by default. Each measured
+query permits 15 seconds. Every test owns a fresh database and repeats that setup.
+Broad meaning plans require both HNSW index nodes and no
+record/embedding sequential scan; executor rows including rejected rows and
+repeated lookups must stay below 10,000 for a whole type, 50,000 for an owner,
+and 150,000 for exact ranking of the 1-in-100 tag or 2,000-piece comparison.
+Selective plans must avoid HNSW; bounded probes must use the corresponding
+filter index. The broad whole-type first page must share at least 18 of 20
+records with the exact first page (90% recall). EXPLAIN cannot report internal
+HNSW graph visits. Failures include the complete JSON plan or compared values.
 
 `Link.src`/`dst` are oriented from the asked source, including inverse names;
 `title` belongs to the readable other end, `depth` starts at 1, and `via` is the

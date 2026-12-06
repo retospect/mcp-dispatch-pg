@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- Rank broad Content meaning searches on per-partition HNSW indexes with all
+  filters and permissions inside the walk; keep `among` and `under` exact, and
+  use a bounded index probe to rank filtered sets of at most 20,000 records
+  exactly. Leave broad underfilled pages without an exhaustive fallback.
+- Resolve Content tag filters to literal record ids before planning; ignore
+  expired taggings in both positive and negative filters and skip unknown
+  positive tags without executing a content query.
+- Match Content words directly on the GIN-indexed tsv before ranking, with no
+  match cap; keep Python reciprocal rank fusion unchanged.
+- Push Content paging and counts into filtered SQL, add covering type/time and
+  owner/type indexes, and reuse existing placement and tagging indexes.
+- Remove the private `_content_candidates` materializing reader; it had no
+  Python wrapper or direct tests. Preserve the public surface.
+- Add opt-in bulk query-plan tests (`-m slow`) with 200,000 pieces and explicit
+  executor-row and laptop timing bounds.
+
 ## 0.1.0a2
 
 - Index the log by run and line (`event_run_idx (run, id)`), so the newest lines of one run are read from the index.

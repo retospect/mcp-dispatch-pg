@@ -1,5 +1,10 @@
 -- One containment index supports every declared data key.
 CREATE INDEX record_data_content_idx ON core.record USING gin (data pg_catalog.jsonb_path_ops);
+-- Own-type pages and counts include pieces, unlike record_live_type_id_idx.
+CREATE INDEX record_content_type_created_idx ON core.record (type, created_at DESC, id DESC)
+    INCLUDE (root, retired_at) WHERE NOT version;
+CREATE INDEX record_content_owner_type_idx ON core.record (owner, type, created_at DESC, id DESC)
+    WHERE NOT version;
 
 CREATE FUNCTION core._content_codes() RETURNS TABLE (type text, code text)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -94,17 +99,24 @@ BEGIN
 END;
 $$;
 
--- fields is an object keyed by declared, filterable data keys. Values are host metadata.
--- Members are supplied already materialized, including for counts and vector queries.
-CREATE FUNCTION core._content_candidates(filters jsonb, viewer text, members bigint[])
-RETURNS TABLE (record core.record, path bigint[])
-LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE kinds text[]; key text; kind record;
+-- Build predicates, never a materialized installation-wide id set. Literals are
+-- quoted by format, so each execution can plan for its actual filter values.
+CREATE FUNCTION core._content_from(filters jsonb, viewer text, members bigint[], point boolean DEFAULT false, namespace text DEFAULT NULL)
+RETURNS text LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE kinds text[]; key text; kind record; tag_name text; ids bigint[]; tag_id bigint;
+    source text := ' FROM core.record AS r';
+    predicate text := ' WHERE NOT r.version';
+    thing text := 'NOT thing.version';
 BEGIN
-    SELECT pg_catalog.array_agg(t.slug ORDER BY t.slug) INTO kinds FROM core.type AS t
+    IF $5 IS NOT NULL THEN
+        source := source || ' JOIN core.tagging AS tg ON tg.record = r.id JOIN core.record AS tag ON tag.id = tg.tag';
+        predicate := predicate || pg_catalog.format(' AND tg.namespace = %L AND (tg.expires_at IS NULL OR tg.expires_at > pg_catalog.statement_timestamp())', $5);
+    END IF;
+    SELECT COALESCE(pg_catalog.array_agg(t.slug ORDER BY t.slug), '{}'::text[]) INTO kinds FROM core.type AS t
     WHERE NOT ($1 ? 'types') OR t.slug IN (SELECT pg_catalog.jsonb_array_elements_text($1 -> 'types'));
     IF $1 ? 'types' THEN
         PERFORM core._read_types(ARRAY(SELECT pg_catalog.jsonb_array_elements_text($1 -> 'types')));
+        predicate := predicate || pg_catalog.format(' AND r.type = ANY(%L::text[])', kinds);
     END IF;
     IF $1 ? 'where' THEN
         FOR key IN SELECT pg_catalog.jsonb_object_keys($1 -> 'where') LOOP
@@ -114,130 +126,266 @@ BEGIN
                 END IF;
             END LOOP;
         END LOOP;
+        predicate := predicate || pg_catalog.format(' AND r.data @> %L::jsonb', $1 -> 'where');
     END IF;
-    RETURN QUERY
-    WITH RECURSIVE siblings AS MATERIALIZED (
-        SELECT r.id, r.parent, pg_catalog.row_number() OVER (PARTITION BY r.parent ORDER BY r.pos, r.id) AS sibling
-        FROM core.record AS r JOIN core.record AS root ON root.id = r.root
-        WHERE r.root = ($1 ->> 'under')::bigint AND NOT r.version AND NOT root.version AND root.root IS NULL
-            AND (COALESCE(($1 ->> 'retired')::boolean, false) OR (r.retired_at IS NULL AND root.retired_at IS NULL))
-    ), tree AS (
-        SELECT s.id, ARRAY[s.sibling] AS path FROM siblings AS s WHERE s.parent IS NULL
-        UNION ALL
-        SELECT s.id, t.path || s.sibling FROM tree AS t JOIN siblings AS s ON s.parent = t.id
-    ), candidates AS MATERIALIZED (
-        SELECT r, r.id, t.path FROM core.record AS r
-        JOIN core.record AS thing ON thing.id = COALESCE(r.root, r.id)
-        LEFT JOIN tree AS t ON t.id = r.id
-        WHERE NOT r.version AND NOT thing.version AND r.type = ANY(kinds)
-            AND (NOT ($1 ? 'under') OR t.id IS NOT NULL)
-            AND (COALESCE(($1 ->> 'retired')::boolean, false) OR (r.retired_at IS NULL AND thing.retired_at IS NULL))
-            AND (NOT ($1 ? 'parent') OR r.parent = ($1 ->> 'parent')::bigint)
-            AND (NOT ($1 ? 'owner') OR r.owner = $1 ->> 'owner')
-            AND (NOT ($1 ? 'where') OR r.data @> ($1 -> 'where'))
-            AND (NOT ($1 ? 'since') OR r.created_at >= ($1 ->> 'since')::timestamptz)
-            AND (NOT ($1 ? 'until') OR r.created_at <= ($1 ->> 'until')::timestamptz)
-            AND (NOT ($1 ? 'among') OR r.id IN (SELECT v::bigint FROM pg_catalog.jsonb_array_elements_text($1 -> 'among') AS a(v)))
-            AND NOT EXISTS (
-                SELECT 1 FROM pg_catalog.jsonb_array_elements_text($1 -> 'tags') AS wanted(value)
-                WHERE NOT EXISTS (SELECT 1 FROM core.alias AS a JOIN core.tagging AS tg ON tg.tag = a.record
-                    WHERE a.scheme = 'tag' AND a.value = wanted.value AND tg.record = r.id)
-            )
-            AND NOT EXISTS (
-                SELECT 1 FROM pg_catalog.jsonb_array_elements_text($1 -> 'without') AS unwanted(value)
-                JOIN core.alias AS a ON a.scheme = 'tag' AND a.value = unwanted.value
-                JOIN core.tagging AS tg ON tg.tag = a.record WHERE tg.record = r.id
-            )
-    ), allowed AS MATERIALIZED (
-        SELECT core._readable(COALESCE(pg_catalog.array_agg(c.id), '{}'::bigint[]), $2, $3) AS ids FROM candidates AS c
-    )
-    SELECT c.r, c.path FROM candidates AS c CROSS JOIN allowed AS a WHERE c.id = ANY(a.ids);
+    IF NOT COALESCE(($1 ->> 'retired')::boolean, false) THEN
+        predicate := predicate || ' AND r.retired_at IS NULL';
+        thing := thing || ' AND thing.retired_at IS NULL';
+    END IF;
+    IF $3 IS NOT NULL THEN
+        thing := thing || pg_catalog.format(' AND (thing.owner = %L OR thing.id = ANY(%L::bigint[]))', $2, $3);
+        predicate := predicate || pg_catalog.format(' AND (r.root IS NOT NULL OR r.owner = %L OR r.id = ANY(%L::bigint[]))', $2, $3);
+    END IF;
+    predicate := predicate || ' AND (r.root IS NULL OR (SELECT thing.id FROM core.record AS thing WHERE thing.id = r.root AND ' || thing || ') IS NOT NULL)';
+    IF $1 ? 'under' THEN
+        source := source || pg_catalog.format(' JOIN (
+            WITH RECURSIVE siblings AS MATERIALIZED (
+                SELECT s.id, s.parent, pg_catalog.row_number() OVER (PARTITION BY s.parent ORDER BY s.pos, s.id) AS sibling
+                FROM core.record AS s JOIN core.record AS root ON root.id = s.root
+                WHERE s.root = %L::bigint AND NOT s.version AND NOT root.version AND root.root IS NULL
+                    AND (%L::boolean OR (s.retired_at IS NULL AND root.retired_at IS NULL))
+            ), tree AS (
+                SELECT s.id, ARRAY[s.sibling] AS path FROM siblings AS s WHERE s.parent IS NULL
+                UNION ALL SELECT s.id, t.path || s.sibling FROM tree AS t JOIN siblings AS s ON s.parent = t.id
+            ) SELECT t.id, t.path FROM tree AS t
+        ) AS body ON body.id = r.id', $1 ->> 'under', COALESCE(($1 ->> 'retired')::boolean, false));
+    END IF;
+    IF $1 ? 'parent' THEN predicate := predicate || pg_catalog.format(' AND r.parent = %L::bigint', $1 ->> 'parent'); END IF;
+    IF $1 ? 'owner' THEN predicate := predicate || pg_catalog.format(' AND r.owner = %L', $1 ->> 'owner'); END IF;
+    IF $1 ? 'since' THEN predicate := predicate || pg_catalog.format(' AND r.created_at >= %L::timestamptz', $1 ->> 'since'); END IF;
+    IF $1 ? 'until' THEN predicate := predicate || pg_catalog.format(' AND r.created_at <= %L::timestamptz', $1 ->> 'until'); END IF;
+    IF $1 ? 'among' THEN
+        SELECT ARRAY(SELECT v::bigint FROM pg_catalog.jsonb_array_elements_text($1 -> 'among') AS a(v)) INTO ids;
+        predicate := predicate || pg_catalog.format(' AND r.id = ANY(%L::bigint[])', ids);
+    END IF;
+    FOR tag_name IN SELECT pg_catalog.jsonb_array_elements_text($1 -> 'tags') LOOP
+        SELECT a.record INTO tag_id FROM core.alias AS a WHERE a.scheme = 'tag' AND a.value = tag_name;
+        IF NOT FOUND THEN RETURN NULL; END IF;
+        IF $4 THEN
+            -- A walk probes one record/tag pair instead of hashing every record
+            -- carrying a common tag. Tagging uniqueness ensures a scalar.
+            predicate := predicate || pg_catalog.format(' AND (SELECT tg.record
+                FROM core.tagging AS tg WHERE tg.tag = %s AND tg.record = r.id
+                    AND (tg.expires_at IS NULL OR tg.expires_at > pg_catalog.statement_timestamp())) IS NOT NULL', tag_id);
+        ELSE
+            -- IN admits a tag-first semi join using tagging_tag_record_idx.
+            predicate := predicate || pg_catalog.format(' AND r.id IN (
+                SELECT tg.record FROM core.tagging AS tg WHERE tg.tag = %s
+                    AND (tg.expires_at IS NULL OR tg.expires_at > pg_catalog.statement_timestamp()))', tag_id);
+        END IF;
+    END LOOP;
+    FOR tag_name IN SELECT pg_catalog.jsonb_array_elements_text($1 -> 'without') LOOP
+        SELECT a.record INTO tag_id FROM core.alias AS a WHERE a.scheme = 'tag' AND a.value = tag_name;
+        IF NOT FOUND THEN CONTINUE; END IF;
+        predicate := predicate || pg_catalog.format(' AND (SELECT tg.record
+            FROM core.tagging AS tg WHERE tg.tag = %s AND tg.record = r.id
+                AND (tg.expires_at IS NULL OR tg.expires_at > pg_catalog.statement_timestamp())) IS NULL', tag_id);
+    END LOOP;
+    RETURN source || predicate;
+END;
+$$;
+
+CREATE FUNCTION core._content_find_query(filters jsonb, ordering text, n integer, skip integer, viewer text, members bigint[])
+RETURNS text LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE sort text; source text := core._content_from($1, $5, $6);
+BEGIN
+    PERFORM core._content_page($3, $4);
+    sort := CASE $2 WHEN 'created' THEN 'r.created_at DESC, r.id DESC'
+        WHEN '-created' THEN 'r.created_at, r.id'
+        WHEN 'edited' THEN 'COALESCE(r.edited_at, r.created_at) DESC, r.id DESC'
+        WHEN '-edited' THEN 'COALESCE(r.edited_at, r.created_at), r.id'
+        WHEN 'title' THEN 'r.title ASC NULLS LAST, r.id'
+        WHEN '-title' THEN 'r.title DESC NULLS LAST, r.id DESC'
+        WHEN 'pos' THEN 'r.pos ASC NULLS LAST, r.id'
+        WHEN '-pos' THEN 'r.pos DESC NULLS LAST, r.id DESC' END;
+    IF $2 IS NULL THEN sort := CASE WHEN $1 ? 'under' THEN 'body.path' ELSE 'r.created_at DESC, r.id DESC' END; END IF;
+    IF sort IS NULL THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Choose created, edited, title or pos for order, optionally preceded by minus';
+    END IF;
+    RETURN 'SELECT r.*' || source || pg_catalog.format(' ORDER BY %s LIMIT %s OFFSET %s', sort, $3, $4);
 END;
 $$;
 
 CREATE FUNCTION core._content_find(filters jsonb, ordering text, n integer, skip integer, viewer text, groups bigint[])
-RETURNS SETOF core.record
-LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE sort text; members bigint[] := core._group_members($6);
+RETURNS SETOF core.record LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE statement text := core._content_find_query($1, $2, $3, $4, $5, core._group_members($6));
 BEGIN
-    PERFORM core._content_page($3, $4);
-    sort := CASE $2 WHEN 'created' THEN '(h.record).created_at DESC, (h.record).id DESC'
-        WHEN '-created' THEN '(h.record).created_at, (h.record).id'
-        WHEN 'edited' THEN 'COALESCE((h.record).edited_at, (h.record).created_at) DESC, (h.record).id DESC'
-        WHEN '-edited' THEN 'COALESCE((h.record).edited_at, (h.record).created_at), (h.record).id'
-        WHEN 'title' THEN '(h.record).title ASC NULLS LAST, (h.record).id'
-        WHEN '-title' THEN '(h.record).title DESC NULLS LAST, (h.record).id DESC'
-        WHEN 'pos' THEN '(h.record).pos ASC NULLS LAST, (h.record).id'
-        WHEN '-pos' THEN '(h.record).pos DESC NULLS LAST, (h.record).id DESC' END;
+    IF statement IS NULL THEN RETURN; END IF;
+    RETURN QUERY EXECUTE statement;
+END;
+$$;
+
+CREATE FUNCTION core._content_count_query(filters jsonb, kind text, viewer text, members bigint[])
+RETURNS text LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE source text := core._content_from($1, $3, $4, false, CASE WHEN $2 = 'type' THEN NULL ELSE $2 END);
+BEGIN
     IF $2 IS NULL THEN
-        sort := CASE WHEN $1 ? 'under' THEN 'h.path' ELSE '(h.record).created_at DESC, (h.record).id DESC' END;
+        RETURN 'SELECT pg_catalog.to_jsonb(pg_catalog.count(*))' || source;
+    ELSIF $2 = 'type' THEN
+        RETURN 'SELECT COALESCE(pg_catalog.jsonb_object_agg(c.type, c.n), ''{}''::jsonb) FROM (
+            SELECT r.type, pg_catalog.count(*) AS n' || source || ' GROUP BY r.type) AS c';
+    ELSE
+        RETURN 'SELECT COALESCE(pg_catalog.jsonb_object_agg(c.value, c.n), ''{}''::jsonb) FROM (
+            SELECT tag.title AS value, pg_catalog.count(DISTINCT r.id) AS n' || source || ' GROUP BY tag.title) AS c';
     END IF;
-    IF sort IS NULL THEN
-        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Choose created, edited, title or pos for order, optionally preceded by minus';
-    END IF;
-    RETURN QUERY EXECUTE 'SELECT (h.record).* FROM core._content_candidates($1, $2, $3) AS h ORDER BY ' || sort || ' LIMIT $4 OFFSET $5'
-    USING $1, $5, members, $3, $4;
 END;
 $$;
 
 CREATE FUNCTION core._content_count(filters jsonb, kind text, viewer text, groups bigint[])
 RETURNS jsonb LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE result jsonb; members bigint[] := core._group_members($4);
+DECLARE result jsonb; statement text := core._content_count_query($1, $2, $3, core._group_members($4));
 BEGIN
-    IF $2 IS NULL THEN
-        SELECT pg_catalog.to_jsonb(pg_catalog.count(*)) INTO result FROM core._content_candidates($1, $3, members);
-    ELSIF $2 = 'type' THEN
-        SELECT COALESCE(pg_catalog.jsonb_object_agg(c.type, c.n), '{}'::jsonb) INTO result FROM (
-            SELECT (h.record).type, pg_catalog.count(*) AS n FROM core._content_candidates($1, $3, members) AS h GROUP BY (h.record).type
-        ) AS c;
-    ELSE
-        SELECT COALESCE(pg_catalog.jsonb_object_agg(c.value, c.n), '{}'::jsonb) INTO result FROM (
-            SELECT tag.title AS value, pg_catalog.count(DISTINCT (h.record).id) AS n
-            FROM core._content_candidates($1, $3, members) AS h
-            JOIN core.tagging AS tg ON tg.record = (h.record).id AND tg.namespace = $2
-            JOIN core.record AS tag ON tag.id = tg.tag
-            WHERE tg.expires_at IS NULL OR tg.expires_at > pg_catalog.statement_timestamp()
-            GROUP BY tag.title
-        ) AS c;
-    END IF;
+    IF statement IS NULL THEN RETURN CASE WHEN $2 IS NULL THEN '0'::jsonb ELSE '{}'::jsonb END; END IF;
+    EXECUTE statement INTO result;
     RETURN result;
+END;
+$$;
+
+CREATE FUNCTION core._content_words_query(filters jsonb, q text, n integer, skip integer, viewer text, members bigint[])
+RETURNS text LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+DECLARE query pg_catalog.tsquery := pg_catalog.websearch_to_tsquery('pg_catalog.english'::pg_catalog.regconfig, $2);
+    source text := core._content_from($1, $5, $6);
+BEGIN
+    IF $3 IS NULL OR $3 < 1 OR $4 IS NULL OR $4 < 0 THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Pass a positive word candidate count and nonnegative offset';
+    END IF;
+    IF source IS NULL THEN RETURN NULL; END IF;
+    -- No match cap: exact word rank is preserved even for very common words.
+    RETURN pg_catalog.format('WITH hits AS MATERIALIZED (
+        SELECT r.id, pg_catalog.ts_rank_cd(r.tsv, %L::pg_catalog.tsquery) AS rank %s
+        AND r.tsv @@ %L::pg_catalog.tsquery ORDER BY rank DESC, r.id LIMIT %s OFFSET %s
+    ) SELECT r.id, COALESCE(r.root, r.id), r.type, h.rank,
+        pg_catalog.ts_headline(''pg_catalog.english''::pg_catalog.regconfig, COALESCE(r.title, '''') || '' '' || COALESCE(r.text, ''''), %L::pg_catalog.tsquery)
+    FROM hits AS h JOIN core.record AS r ON r.id = h.id ORDER BY h.rank DESC, r.id', query, source, query, $3, $4, query);
 END;
 $$;
 
 CREATE FUNCTION core._content_words(filters jsonb, q text, n integer, skip integer, viewer text, groups bigint[])
 RETURNS TABLE (record bigint, root bigint, type text, rank real, headline text)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE query pg_catalog.tsquery := pg_catalog.websearch_to_tsquery('pg_catalog.english'::pg_catalog.regconfig, $2);
-    members bigint[] := core._group_members($6);
+DECLARE statement text := core._content_words_query($1, $2, $3, $4, $5, core._group_members($6));
 BEGIN
-    IF $3 IS NULL OR $3 < 1 OR $4 IS NULL OR $4 < 0 THEN
-        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Pass a positive word candidate count and nonnegative offset';
-    END IF;
-    RETURN QUERY
-    WITH candidates AS MATERIALIZED (
-        SELECT (h.record).* FROM core._content_candidates($1, $5, members) AS h
-    ), hits AS MATERIALIZED (
-        SELECT r.*, pg_catalog.ts_rank_cd(r.tsv, query) AS rank FROM candidates AS r WHERE r.tsv @@ query
-        ORDER BY pg_catalog.ts_rank_cd(r.tsv, query) DESC, r.id LIMIT $3 OFFSET $4
-    )
-    SELECT r.id, COALESCE(r.root, r.id), r.type, r.rank,
-        pg_catalog.ts_headline('pg_catalog.english'::pg_catalog.regconfig, COALESCE(r.title, '') || ' ' || COALESCE(r.text, ''), query)
-    FROM hits AS r ORDER BY r.rank DESC, r.id;
+    IF statement IS NULL THEN RETURN; END IF;
+    RETURN QUERY EXECUTE statement;
 END;
 $$;
 
--- Filter before nearest, then deduplicate parts before applying the caller's page.
--- Requesting every eligible vector preserves completeness across duplicate parts.
+-- Keep the path decision beside its statement so the caller probes only once.
+-- Favor the filter's indexes during the bounded probe; restore settings before ranking.
+CREATE FUNCTION core._content_nearest_plan(filters jsonb, q public.vector, embedder text,
+    n integer, skip integer, viewer text, members bigint[])
+RETURNS TABLE (statement text, exact boolean)
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog SET enable_seqscan = off AS $$
+DECLARE source text := core._content_from($1, $6, $7); length integer; release integer[];
+    partition_name text; projection text; branch text; combined text := '';
+    populated boolean; selected bigint;
+    exact_threshold CONSTANT integer := 20000;
+    wanted bigint := 4 * ($4::bigint + $5::bigint);
+BEGIN
+    IF $4 IS NULL OR $4 < 1 OR $5 IS NULL OR $5 < 0 THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Pass a positive vector candidate count and nonnegative offset';
+    END IF;
+    SELECT pg_catalog.string_to_array(e.extversion, '.')::integer[] INTO release FROM pg_catalog.pg_extension AS e WHERE e.extname = 'vector';
+    IF release IS NULL OR release < ARRAY[0, 8, 0] THEN
+        RAISE EXCEPTION 'Upgrade pgvector to 0.8.0 or newer before calling nearest; iterative scans are required';
+    END IF;
+    SELECT e.dim INTO length FROM core.embedder AS e WHERE e.name = $3;
+    IF NOT FOUND THEN RAISE EXCEPTION 'Register the embedder in core.embedder before searching vectors'; END IF;
+    IF $2 IS NULL OR public.vector_dims($2) <> length OR public.vector_norm($2) = 0 THEN
+        RAISE EXCEPTION 'Pass a nonzero query vector of length % for this embedder', length;
+    END IF;
+    exact := $1 ? 'among' OR $1 ? 'under';
+    IF source IS NULL THEN
+        exact := true;
+        RETURN NEXT;
+        RETURN;
+    END IF;
+    IF NOT exact AND (
+        ($1 - ARRAY['types', 'tags', 'without', 'retired']) <> '{}'::jsonb
+        OR COALESCE(pg_catalog.jsonb_array_length($1 -> 'tags'), 0) > 0
+        OR EXISTS (SELECT 1 FROM core.alias AS a WHERE a.scheme = 'tag'
+            AND a.value IN (SELECT pg_catalog.jsonb_array_elements_text($1 -> 'without')))
+        OR COALESCE(($1 ->> 'retired')::boolean, false)
+    ) THEN
+        -- Count records, not vector parts. Small filtered sets avoid lossy walks;
+        -- the extra row distinguishes the boundary without counting a broad set.
+        EXECUTE 'SELECT pg_catalog.count(*) FROM (SELECT 1' || source ||
+            pg_catalog.format(' LIMIT %s) AS bounded', exact_threshold + 1) INTO selected;
+        exact := selected <= exact_threshold;
+    END IF;
+    IF NOT exact AND length > 2000 THEN
+        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Use among, under or filters selecting at most 20000 records for exact ranking with an embedder above 2000 dimensions';
+    END IF;
+    projection := pg_catalog.format('e.record, e.root, e.type, e.part, (e.vector::public.vector(%s)) OPERATOR(public.<=>) (%L::public.vector(%s)) AS distance', length, $2, length);
+    IF exact THEN
+        -- OFFSET 0 keeps the vector lookup parameterized by each selected id.
+        combined := pg_catalog.format('WITH selected AS MATERIALIZED (SELECT r.id %s)
+            SELECT %s FROM selected AS picked CROSS JOIN LATERAL (
+                SELECT e.* FROM core.embedding AS e WHERE e.record = picked.id AND e.embedder = %L OFFSET 0
+            ) AS e', source, projection, $3);
+    ELSE
+        source := core._content_from($1, $6, $7, true);
+        -- Embeddings use the containing thing's type, not the piece's own type.
+        -- Visit every physical partition once, including the shared partition.
+        FOR partition_name IN
+            SELECT c.relname FROM pg_catalog.pg_inherits AS i
+            JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid
+            WHERE i.inhparent = 'core.embedding'::pg_catalog.regclass ORDER BY c.relname
+        LOOP
+            IF NOT core._embedding_index_ready(partition_name, $3, length) THEN
+                -- Do not scan a large partition to prove that a particular
+                -- embedder is absent. Any nonempty partition requires its index.
+                EXECUTE pg_catalog.format('SELECT EXISTS (SELECT 1 FROM core.%I LIMIT 1)', partition_name) INTO populated;
+                IF populated THEN RAISE EXCEPTION 'Build core.index for each populated embedding partition and this embedder before broad meaning search'; END IF;
+                CONTINUE;
+            END IF;
+            -- Scalar correlation prevents a tag-first join from replacing the
+            -- ordered HNSW scan with a full vector sort.
+            branch := pg_catalog.format('SELECT %s FROM core.%I AS e WHERE e.embedder = %L
+                AND (SELECT r.id %s AND r.id = e.record) IS NOT NULL
+                ORDER BY (e.vector::public.vector(%s)) OPERATOR(public.<=>) (%L::public.vector(%s)) LIMIT %s',
+                projection, partition_name, $3, source, length, $2, length, wanted);
+            combined := combined || CASE WHEN combined = '' THEN '' ELSE ' UNION ALL ' END || '(' || branch || ')';
+        END LOOP;
+    END IF;
+    IF combined = '' THEN combined := 'SELECT NULL::bigint AS record, NULL::bigint AS root, NULL::text AS type, NULL::text AS part, NULL::double precision AS distance WHERE false'; END IF;
+    statement := 'WITH candidates AS MATERIALIZED (' || combined || '), records AS (
+        SELECT DISTINCT ON (h.record) h.* FROM candidates AS h ORDER BY h.record, h.distance, h.part
+    ) SELECT r.* FROM records AS r' || pg_catalog.format(' ORDER BY r.distance, r.record, r.part LIMIT %s OFFSET %s', $4, $5);
+    RETURN NEXT;
+END;
+$$;
+
+-- Expose the executed statement privately so EXPLAIN can inspect the real path.
+CREATE FUNCTION core._content_nearest_query(filters jsonb, q public.vector, embedder text,
+    n integer, skip integer, viewer text, members bigint[])
+RETURNS text LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
+    SELECT p.statement FROM core._content_nearest_plan($1, $2, $3, $4, $5, $6, $7) AS p;
+$$;
+
+-- Planner and pgvector settings are restored on return, including errors.
+CREATE FUNCTION core._content_vector_walk(statement text)
+RETURNS SETOF core.nearest_result
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog
+SET enable_seqscan = off SET enable_bitmapscan = off
+SET hnsw.iterative_scan = 'strict_order' SET hnsw.max_scan_tuples = 50000 SET hnsw.ef_search = 200
+SET hnsw.scan_mem_multiplier = 4 AS $$
+BEGIN
+    PERFORM pg_catalog.set_config('hnsw.iterative_scan', 'strict_order', true);
+    PERFORM pg_catalog.set_config('hnsw.max_scan_tuples', '50000', true);
+    PERFORM pg_catalog.set_config('hnsw.ef_search', '200', true);
+    PERFORM pg_catalog.set_config('hnsw.scan_mem_multiplier', '4', true);
+    RETURN QUERY EXECUTE $1;
+END;
+$$;
+
 CREATE FUNCTION core._content_nearest(filters jsonb, q public.vector, embedder text, near bigint,
     n integer, skip integer, viewer text, groups bigint[])
 RETURNS SETOF core.nearest_result
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE members bigint[] := core._group_members($8); query public.vector := $2;
-    model text := $3; ids bigint[]; kinds text[]; vectors integer;
+    model text := $3; statement text; exact boolean;
 BEGIN
-    IF $5 IS NULL OR $5 < 1 OR $6 IS NULL OR $6 < 0 THEN
-        RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Pass a positive vector candidate count and nonnegative offset';
-    END IF;
     IF $4 IS NOT NULL THEN
         IF NOT ($4 = ANY(core._readable(ARRAY[$4], $7, members))) THEN RETURN; END IF;
         SELECT e.vector, e.embedder INTO query, model FROM core.embedding AS e
@@ -246,17 +394,14 @@ BEGIN
             RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = 'Choose a near record with a stored vector for this embedder';
         END IF;
     END IF;
-    WITH candidates AS MATERIALIZED (
-        SELECT (h.record).id FROM core._content_candidates($1, $7, members) AS h
-    ) SELECT COALESCE(pg_catalog.array_agg(DISTINCT e.record), '{}'::bigint[]),
-        COALESCE(pg_catalog.array_agg(DISTINCT e.type), '{}'::text[]), pg_catalog.count(*)::integer
-    INTO ids, kinds, vectors FROM core.embedding AS e JOIN candidates AS c ON c.id = e.record WHERE e.embedder = model;
-    RETURN QUERY
-    WITH hits AS MATERIALIZED (
-        SELECT h.* FROM core._nearest(query, model, kinds, vectors, among => ids, groups => NULL) AS h
-    ), records AS MATERIALIZED (
-        SELECT DISTINCT ON (h.record) h.* FROM hits AS h ORDER BY h.record, h.distance, h.part
-    ) SELECT r.* FROM records AS r ORDER BY r.distance, r.record, r.part LIMIT $5 OFFSET $6;
+    SELECT p.statement, p.exact INTO statement, exact
+    FROM core._content_nearest_plan($1, query, model, $5, $6, $7, members) AS p;
+    IF statement IS NULL THEN RETURN; END IF;
+    IF exact THEN
+        RETURN QUERY EXECUTE statement;
+    ELSE
+        RETURN QUERY SELECT h.* FROM core._content_vector_walk(statement) AS h;
+    END IF;
 END;
 $$;
 
