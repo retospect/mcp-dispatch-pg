@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- Keep Content vectors current on put and title/text edits, finish satisfied vector work, and roll back failed embeddings with EmbedFailed. Remove earlier vectors on text edits even without an embedder.
+- Keep Content vectors current on put and title/text edits, finish satisfied vector work, and roll back failed embeddings with EmbedFailed. A title or text edit removes vectors, summaries and keywords of the earlier wording, even without an embedder; a data or blob edit carries the body vectors to the new record hash and calls no embedder.
 - Add full, summary and keyword Content views and a shared tree/link fisheye with distance, origin and truncation metadata; types choose their summary kind in `core.type.summary`.
 - Hosts on 0.1.0a2: move the `sweep(retired_after=...)` policy to nullable `core.type.retired_after` intervals on purge-enabled types, and remove that argument from Python and SQL calls. NULL retains retired records indefinitely. Recreate prerelease databases after the migration changes.
 

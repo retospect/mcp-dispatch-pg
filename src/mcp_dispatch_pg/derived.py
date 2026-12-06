@@ -19,14 +19,25 @@ def _content_vector_dim(
     return None if value is None else int(value)
 
 
-def _content_vectors_prune(
+def _content_derived_prune(
     connection: Connection[Any], *, record: int, of_hash: bytes
 ) -> None:
-    """Remove vectors of earlier text while holding the current source hash."""
+    """Remove vectors, summaries and keywords of the earlier wording."""
     _call(
         connection,
-        "SELECT core._content_vectors_prune(%s, %s)",
+        "SELECT core._content_derived_prune(%s, %s)",
         (record, of_hash),
+    )
+
+
+def _content_vector_carry(
+    connection: Connection[Any], *, record: int, from_hash: bytes, of_hash: bytes
+) -> None:
+    """Move body vectors of unchanged wording to the record's new hash."""
+    _call(
+        connection,
+        "SELECT core._content_vector_carry(%s, %s, %s)",
+        (record, from_hash, of_hash),
     )
 
 

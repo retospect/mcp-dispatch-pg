@@ -109,9 +109,11 @@ def test_put_and_each_text_edit_embed_once_and_data_edits_do_not(vectors):
     row = api.edit(row.id, title="new title", text="new body")
     assert embed.calls == [["old title\n\nold body"], ["new title\n\nnew body"]]
     before = stored_vectors(vectors, row.id)
-    api.edit(row.id, data={"color": "blue"})
+    recolored = api.edit(row.id, data={"color": "blue"})
     assert len(embed.calls) == 2
-    assert stored_vectors(vectors, row.id) == before
+    assert stored_vectors(vectors, row.id) == [
+        (embedder, part, vector, recolored.hash) for embedder, part, vector, _ in before
+    ]
     api.edit(row.id, title="new title", text="new body")
     assert len(embed.calls) == 2
     api.edit(row.id, title=None)
@@ -262,13 +264,23 @@ def test_edits_outside_title_and_text_leave_every_vector_untouched(vectors, fiel
         "after": sibling.id,
     }
     counted = CountingConnection(vectors)
-    Content(counted, actor="writer", embed=embed).edit(row.id, **{field: values[field]})
-    assert stored_vectors(vectors, row.id) == before
-    assert len(embed.calls) == 1
-    assert not any(
-        "core._content_vector" in query or "core.derive(" in query
-        for query, _ in counted.statements
+    edited = Content(counted, actor="writer", embed=embed).edit(
+        row.id, **{field: values[field]}
     )
+    # Data and blob are part of the hash: body vectors follow it. Vectors of
+    # other parts and every vector's values are as they were.
+    assert stored_vectors(vectors, row.id) == [
+        (embedder, part, vector, edited.hash if part == "body" else of_hash)
+        for embedder, part, vector, of_hash in before
+    ]
+    assert len(embed.calls) == 1
+    assert not any("core.derive(" in query for query, _ in counted.statements)
+    assert any(
+        "core._content_vector_carry" in query for query, _ in counted.statements
+    ) == (edited.hash != row.hash)
+    assert not vectors.execute(
+        "SELECT 1 FROM core.work WHERE record = %s AND artifact = 'vector'", (row.id,)
+    ).fetchall()
 
 
 @pytest.mark.parametrize(
@@ -304,7 +316,9 @@ def test_write_statement_counts_do_not_depend_on_text_length(
     assert counts == [expected, expected]
 
 
-def test_old_summaries_and_keywords_remain_stored_with_their_source_hash(vectors):
+def test_a_text_edit_removes_summaries_and_keywords_of_the_earlier_wording_and_a_data_edit_keeps_them(
+    vectors,
+):
     api = Content(vectors, actor="writer", embed=FakeEmbed())
     row = api.put("note", text="old body")
     assert derive(
@@ -317,14 +331,22 @@ def test_old_summaries_and_keywords_remain_stored_with_their_source_hash(vectors
         terms=["old"],
         numbers=[],
     )
-    fresh = api.edit(row.id, text="new body")
-    assert fresh.hash != row.hash
+    recolored = api.edit(row.id, data={"color": "blue"})
+    assert recolored.hash != row.hash
     assert vectors.execute(
         "SELECT text, of_hash FROM core.summary WHERE record = %s", (row.id,)
     ).fetchall() == [("old card", row.hash)]
     assert vectors.execute(
         "SELECT terms, of_hash FROM core.keyword WHERE record = %s", (row.id,)
     ).fetchall() == [(["old"], row.hash)]
+    fresh = api.edit(row.id, text="new body")
+    assert fresh.hash != recolored.hash
+    assert not vectors.execute(
+        "SELECT 1 FROM core.summary WHERE record = %s", (row.id,)
+    ).fetchall()
+    assert not vectors.execute(
+        "SELECT 1 FROM core.keyword WHERE record = %s", (row.id,)
+    ).fetchall()
     assert api.get(row.id)[0].text == "new body"
 
 

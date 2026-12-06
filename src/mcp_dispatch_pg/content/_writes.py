@@ -210,10 +210,17 @@ class _Writes(_Context):
                     self._move(current, parent, after)
                 result = self._result(id)
                 if result.title != current.title or result.text != current.text:
-                    derived._content_vectors_prune(
+                    derived._content_derived_prune(
                         self._connection, record=id, of_hash=result.hash
                     )
                     self._write_vector(result)
+                elif result.hash != current.hash:
+                    derived._content_vector_carry(
+                        self._connection,
+                        record=id,
+                        from_hash=current.hash,
+                        of_hash=result.hash,
+                    )
                 return result
         except record.Conflict:
             with self._scope():

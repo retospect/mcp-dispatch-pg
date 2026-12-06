@@ -303,13 +303,15 @@ existing routing. If embed raises, returns the wrong number of vectors or return
 the wrong vector length, `EmbedFailed` carries the exception in `cause` and
 `__cause__`, and the entire operation rolls back to its savepoint.
 
-Every title or text change removes all vectors with earlier source hashes across
-parts and embedders, including legacy vectors with a 32-byte zero hash. This also
-happens without embed: the edited record remains findable by words and becomes
-findable by meaning again when a worker derives a current vector. Data, blob and
-placement edits leave vectors alone. Earlier summaries and keywords remain stored
-with their original source hashes; `get` returns record fields and does not read
-those derived tables.
+Every title or text change removes what was derived from the earlier wording:
+all vectors with earlier source hashes across parts and embedders, including
+legacy vectors with a 32-byte zero hash, and the record's summaries and keywords.
+This also happens without embed: the edited record remains findable by words and
+becomes findable by meaning again when a worker derives a current vector; the
+summary view answers the excerpt until a summary is derived again. A data or blob
+edit changes the record hash and not the wording: its body vectors move to the
+new hash, its vector work is finished, and no embedder is called; summaries and
+keywords stay. Placement edits change nothing derived.
 
 For query ranking, Content embeds `[q]` once. Word ranking uses English web search; meaning ranking
 requires embed. Both uses reciprocal rank fusion with constant 60, fetching each
