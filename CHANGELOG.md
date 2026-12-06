@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0a3
 
 - Rank broad Content meaning searches on per-partition HNSW indexes with all
   filters and permissions inside the walk; keep `among` and `under` exact, and
