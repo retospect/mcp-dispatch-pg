@@ -50,16 +50,24 @@ $$;
 CREATE FUNCTION core._link_check(src bigint, type text, dst bigint, ignored bigint DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE kind core.link_type%ROWTYPE; source_type text; target_type text;
+    source_root text; target_root text;
 BEGIN
     SELECT t.* INTO kind FROM core.link_type AS t WHERE t.slug = $2;
-    SELECT r.type INTO source_type FROM core.record AS r WHERE r.id = $1 AND NOT r.version;
+    -- A record inside another (a paragraph of a paper) meets an endpoint
+    -- limit by its own type or by the type of its root.
+    SELECT r.type, root.type INTO source_type, source_root FROM core.record AS r
+        LEFT JOIN core.record AS root ON root.id = r.root WHERE r.id = $1 AND NOT r.version;
     IF NOT FOUND THEN RAISE EXCEPTION 'Pass an existing non-version source record'; END IF;
     IF $3 IS NOT NULL THEN
-        SELECT r.type INTO target_type FROM core.record AS r WHERE r.id = $3 AND NOT r.version;
+        SELECT r.type, root.type INTO target_type, target_root FROM core.record AS r
+            LEFT JOIN core.record AS root ON root.id = r.root WHERE r.id = $3 AND NOT r.version;
         IF NOT FOUND THEN RAISE EXCEPTION 'Pass an existing non-version target record'; END IF;
     END IF;
-    IF (kind.src_types IS NOT NULL AND (source_type = ANY(kind.src_types)) IS NOT TRUE)
-       OR ($3 IS NOT NULL AND kind.dst_types IS NOT NULL AND (target_type = ANY(kind.dst_types)) IS NOT TRUE) THEN
+    IF (kind.src_types IS NOT NULL AND (source_type = ANY(kind.src_types)) IS NOT TRUE
+            AND (source_root = ANY(kind.src_types)) IS NOT TRUE)
+       OR ($3 IS NOT NULL AND kind.dst_types IS NOT NULL
+            AND (target_type = ANY(kind.dst_types)) IS NOT TRUE
+            AND (target_root = ANY(kind.dst_types)) IS NOT TRUE) THEN
         RAISE EXCEPTION USING ERRCODE = 'PDL01', MESSAGE = 'Choose endpoint types allowed by core.link_type';
     END IF;
     IF kind.acyclic AND $3 IS NOT NULL AND EXISTS (

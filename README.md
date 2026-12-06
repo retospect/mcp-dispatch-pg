@@ -836,7 +836,8 @@ alias resolves immediately. A reverse type points to the stored type, which must
 have no inverse; inverse chains, including self-inverses, are refused at use.
 Reverse names require `dst`, even when a supplied name could resolve. Stored type
 restrictions apply after reversing or putting the lower id first for symmetrical
-links. When normalization swaps the ends, the stored source may be retired;
+links. A record meets a restriction by its own type or by the type of its root,
+so a link type limited to papers also takes a paragraph of a paper. When normalization swaps the ends, the stored source may be retired;
 the caller's supplied source still must be live. Named targets have no type to
 check until resolution. A symmetrical name is normalized when it resolves.
 

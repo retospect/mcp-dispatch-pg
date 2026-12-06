@@ -195,6 +195,16 @@ def test_links_refuse_invalid_endpoints_and_type_restrictions(content, case):
     assert content.execute("SELECT count(*) FROM core.link").fetchone()[0] == 0
 
 
+def test_a_record_meets_an_endpoint_restriction_through_its_root(content):
+    note, cache = new(content), new(content, type="cache")
+    inside_note = new(content, type="piece", root=note)
+    inside_cache = new(content, type="piece", root=cache)
+    edge(content, inside_note, inside_cache, type="typed")
+    assert content.execute("SELECT count(*) FROM core.link").fetchone()[0] == 1
+    with pytest.raises(psycopg.Error), content.transaction():
+        edge(content, inside_cache, inside_note, type="typed")
+
+
 def test_a_retired_target_is_allowed_and_a_pin_captures_its_current_hash(content):
     a, b = new(content), new(content)
     retire(content, ids=[b], actor="writer")

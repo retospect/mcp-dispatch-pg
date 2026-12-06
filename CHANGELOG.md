@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.1.0
+
+- A link type's endpoint restriction is met by a record's own type or by the
+  type of its root. `0006_link_alias.sql` changed in place: a database migrated
+  by an earlier pre-release is rebuilt, not upgraded.
+
 ## 0.1.0a3
 
 - Rank broad Content meaning searches on per-partition HNSW indexes with all
