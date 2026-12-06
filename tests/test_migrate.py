@@ -24,12 +24,12 @@ def test_migrations_apply_to_an_empty_database_and_a_second_run_applies_nothing(
 ):
     runner = Runner()
     assert all(not status.applied for status in runner.status(database))
-    assert [m.version for m in runner.migrate(database)] == [1, 2]
+    assert [m.version for m in runner.migrate(database)] == [1, 2, 3]
     assert runner.migrate(database) == []
     assert all(status.applied for status in runner.status(database))
     with psycopg.connect(database) as connection:
         assert (
-            connection.execute("SELECT count(*) FROM core.migration").fetchone()[0] == 2
+            connection.execute("SELECT count(*) FROM core.migration").fetchone()[0] == 3
         )
         tables = connection.execute(
             "SELECT tablename FROM pg_catalog.pg_tables WHERE schemaname = 'core' AND tablename <> 'migration'"
@@ -77,7 +77,7 @@ def test_an_external_directory_applies_after_core_in_its_own_schema(database, tm
         "CREATE SCHEMA shelf; CREATE TABLE shelf.book (id bigint PRIMARY KEY REFERENCES core.record (id)); CREATE INDEX book_id_idx ON shelf.book (id);",
     )
     applied = Runner([external]).migrate(database)
-    assert [m.module for m in applied] == ["core", "core", "shelf"]
+    assert [m.module for m in applied] == ["core", "core", "core", "shelf"]
     with psycopg.connect(database) as connection:
         assert (
             connection.execute(
@@ -105,7 +105,7 @@ def test_a_failed_file_rolls_back_its_ddl_and_ledger_but_keeps_prior_files(
             is None
         )
         assert (
-            connection.execute("SELECT count(*) FROM core.migration").fetchone()[0] == 2
+            connection.execute("SELECT count(*) FROM core.migration").fetchone()[0] == 3
         )
     (tmp_path / "shelf/0001_tables.sql").write_text(
         "CREATE SCHEMA shelf; CREATE TABLE shelf.book (id integer);", encoding="utf-8"
@@ -130,7 +130,7 @@ def test_two_runners_wait_on_the_same_lock_and_apply_each_file_once(database):
             finally:
                 blocker.execute("SELECT pg_catalog.pg_advisory_unlock(%s)", (_LOCK,))
             results = [future.result(timeout=30) for future in futures]
-    assert sorted(len(result) for result in results) == [0, 2]
+    assert sorted(len(result) for result in results) == [0, 3]
 
 
 def test_everything_applies_with_only_pg_catalog_on_the_search_path(database):
@@ -149,7 +149,7 @@ def test_a_missing_old_core_file_is_refused(database, tmp_path):
     shutil.copytree(
         Path(__file__).parents[1] / "src/mcp_dispatch_pg/migrations/core", directory
     )
-    (directory / "0002_embedding_partition.sql").unlink()
+    (directory / "0003_work.sql").unlink()
     runner = Runner()
     runner.modules = [Module("core", directory, ())]
     with pytest.raises(MigrationError, match="Install and register"):

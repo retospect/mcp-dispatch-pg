@@ -3,7 +3,7 @@
 from importlib.metadata import version
 
 from .migrate import MigrationError, Module, Runner
-from .pool import Call, Pool
+from .pool import Call, Holder, Pool
 
 __version__ = version("mcp-dispatch-pg")
-__all__ = ["Call", "MigrationError", "Module", "Pool", "Runner"]
+__all__ = ["Call", "Holder", "MigrationError", "Module", "Pool", "Runner"]
