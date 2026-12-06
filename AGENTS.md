@@ -24,7 +24,10 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - `src/mcp_dispatch_pg/record.py`: typed record and purge writers, conflict mapping and content hash.
 - `src/mcp_dispatch_pg/blob.py`: immutable blob storage and collection wrappers.
 - `src/mcp_dispatch_pg/file.py`: named blob states, optimistic writes and version/prefix readers.
-- `src/mcp_dispatch_pg/link.py`: link normalization, note and removal wrappers.
+- `src/mcp_dispatch_pg/link.py`: link normalization, note/removal and permission-aware hop wrappers.
+- `src/mcp_dispatch_pg/group.py`: versioned grants, group membership and inherited readability.
+- `src/mcp_dispatch_pg/search.py`: cosine nearest routing and per-partition HNSW index builds.
+- `src/mcp_dispatch_pg/testing.py`: guarded Python-only test data reset.
 - `src/mcp_dispatch_pg/alias.py`: alias writers and waiting-link resolution wrappers.
 - `src/mcp_dispatch_pg/tag.py`: tag identities, namespace policy, tagging and expiry wrappers.
 - `src/mcp_dispatch_pg/derived.py`: hash-guarded summaries, keywords, vectors and dependent work.
@@ -51,5 +54,10 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - Blob, link, alias and tagging changes go only through their core.blob_*, core.link_*, core.alias_* and core.tag* / core.untag functions; no other caller writes those tables.
 - Derived, state, attention and anchor changes go through core.summary_put/keyword_put/embedding_put, core.state_put/state_remove, core.attend and core.anchor_* only.
 - Allocate sibling positions through core.pos_after/pos_last and place the row in the same READ COMMITTED transaction.
-- No search or module-specific tables yet.
+- Vector reads go through core.nearest; build indexes after bulk loading through core.embedding_index in a separate transaction.
+- Group grants go through core.group_grant and core.patch; group members are read once per call.
+- Shared readability and link hops go through core.readable and core.links_of, with NULL groups disabling restrictions.
+- New SQL functions use security invoker and function-local search_path=pg_catalog; nearest requires pgvector 0.8.0+.
+- Test reset requires the exact database name containing test; module schemas use their normalized module names.
+- No full-text search or module-specific tables yet.
 - Do not commit, push, tag, or stash unless explicitly asked.

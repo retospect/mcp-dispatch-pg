@@ -2,7 +2,7 @@
 
 Postgres connections, checksummed migrations per module, and the `core` content
 schema, record writers and derived-work queue. Python 3.12+, psycopg 3,
-PostgreSQL with pgvector. No ORM. Search, secrets and settings are not implemented yet.
+PostgreSQL with pgvector. No ORM. Full-text search, secrets and settings are not implemented yet.
 
 Install with `pip install mcp-dispatch-pg`. Set `MCP_DISPATCH_PG_URL` in the
 environment, then run:
@@ -693,3 +693,174 @@ Replacement leaves links and aliases pointing at their written ids. Readers call
 `successor` to follow `replaced_by` one hop on a non-version record. It is stable,
 takes no row lock, and returns the input for live rows, retired rows without a
 successor, versions and missing ids (SQL NULL remains NULL).
+
+
+## Groups and readable records
+
+`mcp_dispatch_pg.group` provides connection-first, keyword-only wrappers:
+
+```text
+core.group_grant("group" bigint, actor text, grantee text, mode text, expect text=NULL) -> boolean
+core.groups_of(actor text) -> bigint[]
+core.readable(ids bigint[], viewer text, groups bigint[]) -> bigint[]
+```
+
+Register a `group` record type and a stored, directed `in-group` link type first.
+No registry rows are shipped. Register `group` with `history=true` before writing
+grants. A group must be a live thing. Its data and `data.grants`, when present,
+must be JSON objects. `group_grant` requires registered writer and grantee actors;
+`read`, `add` and `none` are stored literally, and SQL NULL removes the entry.
+It calls `patch`, preserving other grants/data, version history, events, no-op
+behavior and the optional `expect` hash conflict (**PDC01**, Python `Conflict`).
+It returns whether the content changed. An unchanged grant still checks `expect`.
+The SQL parameter `"group"` needs quotes when passed by name.
+Grant edits lock only the group row and the ordinary nested writer dependencies.
+
+`groups_of` returns live non-version group things granting the actor `read` or
+`add`, in ascending id order. It uses containment predicates supported by the
+partial GIN index on `data -> 'grants'`. `none`, missing grants, unknown actors
+and a SQL NULL actor produce no memberships. It also requires the group/link
+types to be registered.
+
+A thing is readable if its owner equals the viewer or it has an outgoing
+`in-group` link to a live group in the supplied groups. Pieces inherit their
+thing's permission regardless of their own owner. Version rows use the current
+record through `replaced_by`, then its root. Ordinary retired rows retain their
+own permission. A NULL viewer never owns a row whose owner is NULL.
+`groups=NULL` disables the restriction and needs no group registrations;
+`groups=[]` permits only ownership. Supplied groups are trusted: the caller gets
+them from `groups_of`. These invoker functions require ordinary privileges;
+they do not enforce a database privilege boundary.
+
+`readable` reads group member lists once per call. It keeps existing input ids
+in their input order, including duplicates, omits missing ids, and accepts empty
+batches. Id arrays use the ordinary nonnull, one-dimensional, one-based array
+contract. Optional group arrays follow that contract when nonnull. Readers are
+stable invokers with function-local `search_path=pg_catalog`, with no explicit
+row, advisory or whole-table locks.
+
+## Nearest vectors and indexes
+
+`mcp_dispatch_pg.search.nearest` returns frozen `Nearest` objects with fields
+`record`, `root`, `type`, `part` and `distance`. Its query vector is a sequence of
+floats, as for `embedding_put`. `embedding_index` returns a qualified index name.
+Both wrappers take a connection first and keyword-only arguments.
+
+```text
+core.nearest(q public.vector, embedder text, types text[], n integer,
+             tags bigint[]=NULL, among bigint[]=NULL, viewer text=NULL,
+             groups bigint[]=NULL, part text=NULL, cap integer=10000)
+    -> setof core.nearest_result(record bigint, root bigint, type text,
+                                 part text, distance double precision)
+core.embedding_index(type text, embedder text) -> text
+```
+
+The named composite return type preserves `part` as both a named input argument
+and a result column. PostgreSQL does not permit that duplicate name with
+`RETURNS TABLE`. Use `SELECT * FROM core.nearest(...)` as for any table result.
+
+Nearest requires **pgvector 0.8.0 or newer**, which introduced iterative index
+scans; older versions receive an upgrade instruction on every nearest call.
+Register the embedder and every requested type. Query vectors must match the
+embedder's length and be nonzero. `n` and `cap` must be nonnegative and nonnull.
+Types must be a nonnull one-dimensional array without NULL elements; duplicates
+are searched once, and an empty array or `n=0` returns no rows. Optional id arrays
+use the record array contract. NULL filters are unrestricted; empty `among`
+matches nothing and empty `tags` adds no condition. A part filter matches exactly.
+
+Candidates have the requested embedder and containing thing's type. They must
+carry **every** requested tag, each on either the vector's own record or its
+thing; expired unswept tags still count. `among` matches the vector's record id,
+not its root. Readability uses the containing thing and reads the supplied
+groups' members once for the call. NULL groups disables it. Search ranks vectors,
+so multiple parts or pieces can yield multiple hits for a thing; it does not
+deduplicate roots or suppress stale `of_hash` values. Lifecycle writers remove
+retired vectors. Cosine distances ascend; exact-route ties use record and part,
+and the merged result also uses type. A zero stored vector has undefined cosine
+distance (`NaN`), sorted after finite distances on the exact route.
+
+For each distinct type, nearest issues a bounded `count(*)` over a subquery
+limited to `cap + 1`, including all filters. It selects that type's dedicated
+partition made by `embedding_partition`, otherwise `embedding_shared`.
+Up to the cap, or without a usable vector index, a materialized candidate CTE
+reads the filtered rows and an outer query computes every cosine distance,
+sorts, and takes `n`. Materialization prevents an approximate index plan on this
+route. Types above the cap with an index use `ORDER BY
+vector::public.vector(N) OPERATOR(public.<=>) q::public.vector(N) LIMIT n`
+inside a materialized walk. Embedder/type literals make the partial index usable.
+The internal walk helper scopes `hnsw.iterative_scan=strict_order`,
+`hnsw.max_scan_tuples=2147483647`, `enable_seqscan=off` and
+`enable_bitmapscan=off` to that branch, restoring the caller's settings on exit.
+Other HNSW tuning, including `ef_search`, remains the caller's choice.
+
+An iterative walk may still stop at its memory limit, and cosine indexes omit
+zero vectors. If it returns fewer than `n`, a conditional materialized exact
+query replaces that type's result. It therefore fills `n` whenever enough
+candidates exist. HNSW remains approximate when it fills the result; it does not
+promise the globally exact neighbours above the cap. The function merges at
+most `n` hits per type, sorts by distance, and returns the nearest `n` of those
+hits. No search branch takes explicit row, advisory or whole-table locks.
+
+`embedding_index` builds one partial full-precision cosine HNSW expression index
+per physical partition and embedder, using the embedder's registered dimension:
+`USING hnsw ((vector::public.vector(N)) public.vector_cosine_ops) WHERE embedder = '…'`.
+A shared partition's types reuse that index. Names are `embedding_hnsw_` plus
+`md5(jsonb_build_array(partition_name, embedder)::text)`. Nearest checks that name
+in the catalogs for the correct partition, HNSW cosine operator class, dimension,
+predicate and valid/ready/live state. Unrelated indexes are not adopted.
+A conflicting or invalid object at that name must be dropped or renamed.
+Full-precision HNSW supports up to 2000 dimensions; larger embedders can use exact
+search without an index. Builds serialize by an index-name advisory lock and
+repeated calls reuse the valid index.
+
+Call `embedding_index` **after bulk loading, in its own transaction**. Ordinary
+`CREATE INDEX` **blocks writes to that partition while building**, through the
+end of its transaction. Reads continue. The function neither commits nor builds
+concurrently. Building on the shared partition affects all its types. If a type
+is later promoted, build its dedicated partition's vector index after promotion.
+
+## Reading link hops
+
+```text
+core.links_of(record bigint, viewer text=NULL, groups bigint[]=NULL,
+              types text[]=NULL, incoming boolean=false)
+    -> table(id bigint, type text, other bigint, other_name text, title text,
+             note jsonb, created_at timestamptz, created_by text)
+```
+
+The wrapper in `mcp_dispatch_pg.link` returns frozen `Link` objects. An unreadable
+source has no links; a missing source also has none. Outgoing is the default,
+`incoming=true` reads the opposite direction, and a requested inverse type flips
+that direction against its stored type. Symmetrical types answer from either
+end with either flag. Without a type filter only stored names are returned;
+requested inverse names are returned as requested. Duplicate requested names do
+not duplicate rows. Requesting both names can return two orientations when both
+match. Unknown types and inverse chains are refused with registration/configuration
+instructions; empty types returns no links and a NULL incoming flag is refused.
+
+The other end follows `successor` before checking readability and looking up its
+title. An unreadable end has NULL `other` and `title`. `other_name` is the stored
+`dst_name` when present, otherwise NULL; resolved links do not invent a name from
+an alias. Unresolved names remain visible. Notes, creation metadata and link ids
+are returned as stored. Results order by link id and returned type. This stable
+invoker uses the same group rules, runs with `search_path=pg_catalog`, and takes
+no row, advisory or whole-table lock.
+
+## Resetting test data
+
+`mcp_dispatch_pg.testing.reset(connection, *, database: str) -> None` is Python
+only. It refuses before sending any statement unless the connection's database
+name equals `database` exactly and contains the case-sensitive substring `test`.
+Use only disposable test databases. Each migrated module's schema carries its
+module name, with hyphens mapped to underscores as in the runner.
+
+Reset discovers ordinary and partitioned tables in schemas named by modules in
+`core.migration`. It performs one `TRUNCATE … RESTART IDENTITY CASCADE`, preserving
+`core.migration`, `core.type`, `core.link_type`, `core.actor`, `core.embedder` and
+`core.provider`, then restarts `core.record_id_seq` at 1. Partition descendants
+are cleared through their parents. CASCADE also clears external tables that
+reference the reset tables. Identities restart; other standalone module sequences
+are not reset. No schema, function, index or registry is dropped. A savepoint or
+transaction makes the reset atomic and leaves an existing caller transaction
+in control. TRUNCATE takes PostgreSQL's ordinary exclusive table locks; do not
+run reset alongside other test work in the same database.

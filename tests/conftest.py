@@ -67,3 +67,12 @@ def content(address):
             "INSERT INTO core.link_type (slug, inverse) VALUES ('cited-by', 'cites')"
         )
         yield connection
+
+
+@pytest.fixture
+def grouped(content):
+    content.execute(
+        "INSERT INTO core.type (slug, code, module, history) VALUES ('group', 'gr', 'test', true)"
+    )
+    content.execute("INSERT INTO core.link_type (slug) VALUES ('in-group')")
+    return content

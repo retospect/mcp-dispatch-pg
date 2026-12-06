@@ -1,5 +1,14 @@
 # Changelog
 
+## Unreleased
+
+- Add versioned group grants, indexed actor groups and inherited batch readability.
+- Add per-type exact/iterative cosine search, restrictive tag filters and cross-type merging.
+- Add reusable per-partition/embedder HNSW indexes and exact fallback for underfilled walks.
+- Add permission-aware outgoing, incoming, inverse and successor link reads.
+- Add guarded Python-only test reset preserving registries and migration history.
+- Add typed wrappers, behavior/contract tests and documentation; nearest requires pgvector 0.8.0+.
+
 ## 0.1.0a1
 
 A pre-release for packages that build on the schema. Until 0.1.0 the migration
