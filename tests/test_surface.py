@@ -89,8 +89,8 @@ PUBLIC = {
         "boolean",
     ),
     "sweep": (
-        "actor text, older_than interval, retired_after jsonb, n integer",
-        3,
+        "actor text, older_than interval, n integer",
+        2,
         "TABLE(blob_paths text[], blobs bigint, tags bigint, records bigint)",
     ),
     "purge": ("ids bigint[], actor text", 0, "bigint[]"),
@@ -356,6 +356,9 @@ def test_work_done_completes_requeues_or_parks_a_held_claim(content, error, retr
 
 
 def test_sweep_returns_external_paths_and_counts_all_deleted_record_rows(content):
+    content.execute(
+        "UPDATE core.type SET retired_after = interval '2 days' WHERE slug = 'cache'"
+    )
     root = new(content, type="cache")
     new(content, type="piece", root=root)
     edit(content, id=root, actor="writer", text="new version")
@@ -381,7 +384,6 @@ def test_sweep_returns_external_paths_and_counts_all_deleted_record_rows(content
         content,
         actor="writer",
         older_than=timedelta(0),
-        retired_after={"cache": "2 days"},
     )
     assert result == Sweep(["objects/x"], 2, 1, 3)
     assert content.execute(
@@ -391,7 +393,6 @@ def test_sweep_returns_external_paths_and_counts_all_deleted_record_rows(content
         content,
         actor="writer",
         older_than=timedelta(0),
-        retired_after={"cache": "2 days"},
     ) == Sweep([], 0, 0, 0)
 
 
@@ -408,13 +409,13 @@ def test_sweep_is_bounded_and_rolls_back_with_the_caller(content):
     assert content.execute("SELECT count(*) FROM core.blob").fetchone() == (1,)
 
 
-@pytest.mark.parametrize(
-    "policy",
-    [{"note": "1 day"}, {"cache": "-1 day"}, {"cache": "invalid"}, {"cache": None}],
-)
-def test_sweep_refuses_invalid_retirement_policies(content, policy):
-    with pytest.raises(psycopg.Error, match=r"Pass|Register"):
-        sweep(content, actor="writer", retired_after=policy)
+@pytest.mark.parametrize("kind,age", [("note", "1 day"), ("cache", "-1 day")])
+def test_type_refuses_retention_without_purge_or_a_nonnegative_age(content, kind, age):
+    with pytest.raises(psycopg.errors.CheckViolation), content.transaction():
+        content.execute(
+            "UPDATE core.type SET retired_after = %s::interval WHERE slug = %s",
+            (age, kind),
+        )
 
 
 @pytest.mark.parametrize("kind", ["text", "code", "part"])
@@ -507,6 +508,9 @@ def test_link_removes_a_named_edge_whose_resolution_was_blocked(content):
 
 
 def test_sweep_collects_a_blob_made_unused_by_purging_in_the_same_call(content):
+    content.execute(
+        "UPDATE core.type SET retired_after = interval '0 days' WHERE slug = 'cache'"
+    )
     key = blob_put_path(content, hash=b"x" * 32, path="objects/x", size=1, media="a/b")
     record = new(content, type="cache", blob=key)
     retire(content, ids=[record], actor="writer")
@@ -514,17 +518,16 @@ def test_sweep_collects_a_blob_made_unused_by_purging_in_the_same_call(content):
         content,
         actor="writer",
         older_than=timedelta(0),
-        retired_after={"cache": "0 days"},
     ) == Sweep(["objects/x"], 1, 0, 1)
 
 
 def test_sweep_limits_retired_things_per_type(content):
+    content.execute(
+        "UPDATE core.type SET retired_after = interval '0 days' WHERE slug = 'cache'"
+    )
     ids = [new(content, type="cache") for _ in range(2)]
     retire(content, ids=ids, actor="writer")
-    assert (
-        sweep(content, actor="writer", retired_after={"cache": "0 days"}, n=1).records
-        == 1
-    )
+    assert sweep(content, actor="writer", n=1).records == 1
     assert content.execute(
         "SELECT id FROM core.record WHERE type = 'cache'"
     ).fetchall() == [(ids[1],)]

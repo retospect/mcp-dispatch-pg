@@ -12,19 +12,34 @@ from ._base import _Context, _ids, _mark, _texts
 from ._types import Change, Cursor, Link, Record
 
 
+def _view(view: str, *, fisheye: bool = False) -> None:
+    if view == "fisheye" and not fisheye:
+        raise ValueError("Pass the found ids to get(view='fisheye')")
+    if view not in ("full", "summary", "keywords") and not (
+        fisheye and view == "fisheye"
+    ):
+        raise ValueError("Choose full, summary or keywords for view, or fisheye on get")
+
+
 class _Reads(_Context):
     def get(
         self,
         handles: int | str | Sequence[int | str],
         *,
+        view: str = "full",
+        depth: int = 2,
+        limit: int = 60,
         follow: bool = True,
         bytes: bool = False,
         mark: str | None = None,
     ) -> list[Record]:
         """Resolve mixed handles in input order, omitting missing and unreadable rows."""
+        _view(view, fisheye=True)
+        if view == "fisheye" and (not 1 <= depth <= 3 or limit < 1):
+            raise ValueError("Pass fisheye depth between 1 and 3 and a positive limit")
         _mark(mark)
         asked = [handles] if isinstance(handles, int | str) else list(handles)
-        with self._scope():
+        with self._scope(), self._projection(view):
             resolved = read._content_resolve(
                 self._connection,
                 handles=[str(h) for h in asked],
@@ -32,7 +47,17 @@ class _Reads(_Context):
                 groups=None,
             )
             return self._assemble(
-                self._raw([h.record for h in resolved], follow=follow),
+                read._content_around(
+                    self._connection,
+                    ids=[h.record for h in resolved],
+                    depth=depth,
+                    n=limit,
+                    viewer=self._viewer,
+                    groups=self._groups,
+                    follow=follow,
+                )
+                if view == "fisheye"
+                else self._raw([h.record for h in resolved], follow=follow),
                 bytes=bytes,
                 mark=mark,
             )
@@ -40,6 +65,7 @@ class _Reads(_Context):
     def find(
         self,
         *,
+        view: str = "full",
         types: str | Sequence[str] | None = None,
         q: str | None = None,
         by: str = "both",
@@ -61,6 +87,7 @@ class _Reads(_Context):
         mark: str | None = None,
     ) -> list[Record] | int | dict[str, int]:
         """Filter before ranking; count ignores query, ranking and pagination."""
+        _view(view)
         if not 1 <= limit <= 1000 or offset < 0:
             raise ValueError("Pass limit between 1 and 1000 and a nonnegative offset")
         if by not in ("words", "meaning", "both"):
@@ -95,7 +122,7 @@ class _Reads(_Context):
                     viewer=self._viewer,
                     groups=self._groups,
                 )
-            with self._scope():
+            with self._scope(), self._projection(view):
                 if q is None and near is None:
                     rows = read._content_find(
                         self._connection,
@@ -105,6 +132,7 @@ class _Reads(_Context):
                         skip=offset,
                         viewer=self._viewer,
                         groups=self._groups,
+                        view=view,
                     )
                     return self._assemble(rows, mark=mark)
                 return self._ranked(
