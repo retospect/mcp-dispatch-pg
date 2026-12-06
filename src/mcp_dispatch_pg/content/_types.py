@@ -90,3 +90,11 @@ class Conflict(RecordConflict):
     def __init__(self, current: Record) -> None:
         super().__init__("Record conflict: merge with current and retry with its hash")
         self.current = current
+
+
+class EmbedFailed(Exception):
+    """Embedding failed; the content operation has been rolled back."""
+
+    def __init__(self, cause: Exception) -> None:
+        super().__init__("Embedding failed; fix the embedder and retry the write")
+        self.cause = cause

@@ -236,7 +236,25 @@ serves every declared key; no per-key index or registry writer is added.
 An embedder implements `name: str` and
 `__call__(texts: list[str]) -> Sequence[Sequence[float]]`, returning one vector
 per text with the dimensions registered under that name in `core.embedder`.
-Content embeds `[q]` once. Word ranking uses English web search; meaning ranking
+With embed supplied, `put` and edits that change title or text also embed records
+whose type lists the `vector` artifact in `core.type.derive` (including
+`vector@prerequisite`). They embed the nonempty title and text joined by a blank
+line in one call, then store part `body` through `core.derive` with the embedder's
+name and the saved record hash. Empty content gets no vector. The write completes
+its vector work item in the same transaction; summary and keyword work keeps its
+existing routing. If embed raises, returns the wrong number of vectors or returns
+the wrong vector length, `EmbedFailed` carries the exception in `cause` and
+`__cause__`, and the entire operation rolls back to its savepoint.
+
+Every title or text change removes all vectors with earlier source hashes across
+parts and embedders, including legacy vectors with a 32-byte zero hash. This also
+happens without embed: the edited record remains findable by words and becomes
+findable by meaning again when a worker derives a current vector. Data, blob and
+placement edits leave vectors alone. Earlier summaries and keywords remain stored
+with their original source hashes; `get` returns record fields and does not read
+those derived tables.
+
+For query ranking, Content embeds `[q]` once. Word ranking uses English web search; meaning ranking
 requires embed. Both uses reciprocal rank fusion with constant 60, fetching each
 list to `max(4 * (limit + offset), 50)`, and falls back to words without embed.
 Ranks are word rank, cosine similarity (`1 - distance`), or the fusion score.

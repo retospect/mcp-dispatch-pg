@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Keep Content vectors current on put and title/text edits, finish satisfied vector work, and roll back failed embeddings with EmbedFailed. Remove earlier vectors on text edits even without an embedder.
+
 ## 0.1.0a2
 
 - Index the log by run and line (`event_run_idx (run, id)`), so the newest lines of one run are read from the index.
