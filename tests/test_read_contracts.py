@@ -12,17 +12,17 @@ from tests.content import new
 
 NAMES = {
     "_group_types",
-    "group_grant",
-    "groups_of",
+    "grant",
+    "_groups_of",
     "_group_members",
-    "readable",
-    "links_of",
+    "_readable_groups",
+    "links",
     "_embedding_partition_name",
     "_embedding_index_name",
     "_embedding_index_ready",
-    "embedding_index",
+    "index",
     "_nearest_walk",
-    "nearest",
+    "_nearest",
 }
 
 
@@ -39,7 +39,7 @@ def test_all_added_functions_are_invokers_with_only_pg_catalog_on_their_path(con
         assert "search_path=pg_catalog" in config
         assert volatility == (
             "v"
-            if name in {"group_grant", "embedding_index"}
+            if name in {"grant", "index"}
             else "i"
             if name == "_embedding_index_name"
             else "s"
@@ -61,7 +61,7 @@ def test_shared_reads_and_grants_take_no_whole_table_locks_and_restore_settings(
     group = new(grouped, type="group")
     link_put(grouped, src=id, dst=group, type="in-group", actor="writer")
     grouped.execute(
-        "SELECT core.embedding_put(id, 'small', 'body', '[1,0,0]'::public.vector, hash) FROM core.record WHERE id = %s",
+        "SELECT core._embedding_put(id, 'small', 'body', '[1,0,0]'::public.vector, hash) FROM core.record WHERE id = %s",
         (id,),
     )
     embedding_index(grouped, type="note", embedder="small")
@@ -110,7 +110,7 @@ def test_only_the_index_builder_adds_partition_write_blocking_ddl():
         assert "SET search_path = pg_catalog" in source
 
 
-@pytest.mark.parametrize("function", ["readable", "nearest"])
+@pytest.mark.parametrize("function", ["_readable_groups", "_nearest"])
 @pytest.mark.parametrize(
     "array",
     [
@@ -125,12 +125,12 @@ def test_id_filters_use_the_existing_array_validation_contract(
 ):
     grouped.execute("INSERT INTO core.embedder (name, dim) VALUES ('small', 3)")
     # NULL is permitted for optional nearest filters, but not the readable ids.
-    if function == "nearest" and array == "NULL::bigint[]":
+    if function == "_nearest" and array == "NULL::bigint[]":
         return
     statement = (
-        f"SELECT core.readable({array}, NULL, NULL)"
-        if function == "readable"
-        else f"SELECT * FROM core.nearest('[1,0,0]'::public.vector, 'small', ARRAY['note'], 1, among => {array})"
+        f"SELECT core._readable_groups({array}, NULL, NULL)"
+        if function == "_readable_groups"
+        else f"SELECT * FROM core._nearest('[1,0,0]'::public.vector, 'small', ARRAY['note'], 1, among => {array})"
     )
     with (
         pytest.raises(psycopg.Error, match=r"nonnull|one-dimensional|indexed"),

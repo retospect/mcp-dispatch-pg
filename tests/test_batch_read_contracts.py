@@ -27,17 +27,17 @@ from tests.content import new
 
 READS = [
     "get",
-    "resolve",
-    "tags_of",
-    "links_of",
-    "walk",
-    "body",
+    "_resolve",
+    "_tags_of",
+    "links",
+    "_walk",
+    "_body",
     "find",
-    "count",
-    "search",
+    "_count",
+    "_search",
     "history",
-    "versions",
-    "state_of",
+    "_versions",
+    "_state_of",
 ]
 
 
@@ -45,29 +45,29 @@ def read(connection, name, ids, **kwargs):
     match name:
         case "get":
             return {h.asked for h in get(connection, ids=ids, **kwargs)}
-        case "resolve":
+        case "_resolve":
             return {
                 h.record
                 for h in resolve(connection, handles=list(map(str, ids)), **kwargs)
             }
-        case "tags_of":
+        case "_tags_of":
             return {h.record for h in tags_of(connection, ids=ids, **kwargs)}
-        case "links_of":
+        case "links":
             return {h.record for h in links_of(connection, records=ids, **kwargs)}
-        case "walk":
+        case "_walk":
             return {
                 h.record
                 for h in walk(connection, ids=ids, types=["cites"], depth=1, **kwargs)
             }
-        case "body":
+        case "_body":
             return {h.root for h in body(connection, roots=ids, **kwargs)}
         case "find":
             return {
                 h.id for h in find(connection, types=["note"] if ids else [], **kwargs)
             }
-        case "count":
+        case "_count":
             return count(connection, types=["note"] if ids else [], **kwargs)
-        case "search":
+        case "_search":
             return {
                 h.record
                 for h in search(
@@ -80,9 +80,9 @@ def read(connection, name, ids, **kwargs):
             }
         case "history":
             return {h.record for h in history(connection, ids=ids, **kwargs)}
-        case "versions":
+        case "_versions":
             return {h.asked for h in versions(connection, ids=ids, **kwargs)}
-        case "state_of":
+        case "_state_of":
             return {h.record for h in state_of(connection, records=ids, **kwargs)}
     raise AssertionError(name)
 
@@ -108,14 +108,14 @@ def batch(grouped):
 def test_every_read_hides_unreadable_records_in_a_batch(batch, name):
     connection, a, b = batch
     result = read(connection, name, [b, a], viewer="editor", groups=[])
-    assert result == (1 if name == "count" else {a})
+    assert result == (1 if name == "_count" else {a})
 
 
 @pytest.mark.parametrize("name", READS)
 def test_every_read_returns_the_whole_batch_when_groups_are_null(batch, name):
     connection, a, b = batch
     result = read(connection, name, [b, a], viewer="unregistered")
-    assert result == (2 if name == "count" else {a, b})
+    assert result == (2 if name == "_count" else {a, b})
 
 
 @pytest.mark.parametrize("name", READS)
@@ -130,7 +130,7 @@ def test_every_read_accepts_membership_from_a_supplied_live_group(batch, name):
     group = new(connection, type="group")
     link_put(connection, src=b, dst=group, type="in-group", actor="writer")
     result = read(connection, name, [a, b], viewer="editor", groups=[group])
-    assert result == (2 if name == "count" else {a, b})
+    assert result == (2 if name == "_count" else {a, b})
 
 
 @pytest.mark.parametrize("name", READS)
@@ -194,7 +194,7 @@ def test_shipped_functions_all_declare_their_search_path_without_new_table_locks
 
 @pytest.mark.parametrize(
     "name",
-    ["get", "tags_of", "walk", "body", "history", "versions", "state_of", "links_of"],
+    ["get", "_tags_of", "_walk", "_body", "history", "_versions", "_state_of", "links"],
 )
 @pytest.mark.parametrize(
     "array", ["NULL::bigint[]", "ARRAY[[1,2]]::bigint[]", "'[0:0]={1}'::bigint[]"]
@@ -203,7 +203,7 @@ def test_required_record_arrays_are_nonnull_one_dimensional_and_one_based(
     content, name, array
 ):
     statement = f"SELECT * FROM core.{name}({array}" + (
-        ", ARRAY['cites'], 0)" if name == "walk" else ")"
+        ", ARRAY['cites'], 0)" if name == "_walk" else ")"
     )
     with pytest.raises(
         psycopg.Error, match=r"nonnull.*one-dimensional|one-dimensional.*nonnull"
@@ -212,26 +212,26 @@ def test_required_record_arrays_are_nonnull_one_dimensional_and_one_based(
 
 
 @pytest.mark.parametrize(
-    "name", ["get", "tags_of", "walk", "body", "history", "versions", "links_of"]
+    "name", ["get", "_tags_of", "_walk", "_body", "history", "_versions", "links"]
 )
 def test_required_record_arrays_refuse_null_elements(content, name):
     statement = f"SELECT * FROM core.{name}(ARRAY[NULL]::bigint[]" + (
-        ", ARRAY['cites'], 0)" if name == "walk" else ")"
+        ", ARRAY['cites'], 0)" if name == "_walk" else ")"
     )
     with pytest.raises(psycopg.Error, match="nonnull record ids"):
         content.execute(statement)
 
 
-@pytest.mark.parametrize("name", ["find", "count", "search"])
+@pytest.mark.parametrize("name", ["find", "_count", "_search"])
 @pytest.mark.parametrize("filter", ["tags", "among", "none_of"])
 def test_optional_id_filter_arrays_reuse_the_record_array_contract(
     content, name, filter
 ):
-    if (filter == "among" and name != "search") or (
-        filter == "none_of" and name == "search"
+    if (filter == "among" and name != "_search") or (
+        filter == "none_of" and name == "_search"
     ):
         return
-    prefix = "'fox', " if name == "search" else ""
+    prefix = "'fox', " if name == "_search" else ""
     with pytest.raises(psycopg.Error, match="nonnull record ids"):
         content.execute(
             f"SELECT * FROM core.{name}({prefix}ARRAY['note'], {filter} => ARRAY[NULL]::bigint[])"
@@ -241,11 +241,11 @@ def test_optional_id_filter_arrays_reuse_the_record_array_contract(
 @pytest.mark.parametrize(
     "statement",
     [
-        "SELECT * FROM core.resolve(NULL)",
-        "SELECT * FROM core.resolve(ARRAY[NULL]::text[])",
-        "SELECT * FROM core.resolve(ARRAY[['1','2']])",
-        "SELECT * FROM core.tags_of('{}', namespaces => ARRAY[NULL]::text[])",
-        "SELECT * FROM core.state_of('{}', keys => ARRAY[NULL]::text[])",
+        "SELECT * FROM core._resolve(NULL)",
+        "SELECT * FROM core._resolve(ARRAY[NULL]::text[])",
+        "SELECT * FROM core._resolve(ARRAY[['1','2']])",
+        "SELECT * FROM core._tags_of('{}', namespaces => ARRAY[NULL]::text[])",
+        "SELECT * FROM core._state_of('{}', keys => ARRAY[NULL]::text[])",
     ],
 )
 def test_text_arrays_refuse_null_batches_or_elements_and_extra_dimensions(
@@ -255,9 +255,9 @@ def test_text_arrays_refuse_null_batches_or_elements_and_extra_dimensions(
         content.execute(statement)
 
 
-@pytest.mark.parametrize("name", ["find", "count", "search", "body"])
+@pytest.mark.parametrize("name", ["find", "_count", "_search", "_body"])
 def test_type_filters_refuse_unknown_types(content, name):
-    prefix = "'fox', " if name == "search" else "'{}', " if name == "body" else ""
+    prefix = "'fox', " if name == "_search" else "'{}', " if name == "_body" else ""
     with pytest.raises(psycopg.Error, match="Register every requested type"):
         content.execute(f"SELECT * FROM core.{name}({prefix}ARRAY['missing'])")
 
@@ -266,20 +266,20 @@ def test_type_filters_refuse_unknown_types(content, name):
     "statement, message",
     [
         ("SELECT * FROM core.get('{}', follow => NULL)", "nonnull follow"),
-        ("SELECT * FROM core.body('{}', retired => NULL)", "nonnull retired"),
+        ("SELECT * FROM core._body('{}', retired => NULL)", "nonnull retired"),
         ("SELECT * FROM core.find('{}', retired => NULL)", "nonnull retired"),
-        ("SELECT * FROM core.count('{}', retired => NULL)", "nonnull retired"),
-        ("SELECT * FROM core.walk('{}', '{}', 0, cap => -1)", "nonnegative walk cap"),
+        ("SELECT * FROM core._count('{}', retired => NULL)", "nonnull retired"),
+        ("SELECT * FROM core._walk('{}', '{}', 0, cap => -1)", "nonnegative walk cap"),
         (
-            "SELECT * FROM core.walk('{}', '{}', 0, incoming => NULL)",
+            "SELECT * FROM core._walk('{}', '{}', 0, incoming => NULL)",
             "nonnull incoming",
         ),
         (
-            "SELECT * FROM core.walk('{}', ARRAY['missing'], 0)",
+            "SELECT * FROM core._walk('{}', ARRAY['missing'], 0)",
             "Register every requested link",
         ),
-        ("SELECT * FROM core.search('fox', '{}', n => 0)", "between 1 and 1000"),
-        ("SELECT * FROM core.search('fox', '{}', n => 1001)", "between 1 and 1000"),
+        ("SELECT * FROM core._search('fox', '{}', n => 0)", "between 1 and 1000"),
+        ("SELECT * FROM core._search('fox', '{}', n => 1001)", "between 1 and 1000"),
         ("SELECT * FROM core.history('{}', n => 0)", "between 1 and 1000"),
         ("SELECT * FROM core.history('{}', n => 1001)", "between 1 and 1000"),
         ("SELECT core.event_put('', 'writer', run => 1)", "nonempty event"),
@@ -330,7 +330,9 @@ def test_module_events_do_not_replace_the_core_writers_own_lines(content):
     assert [h.event for h in history(content, ids=[id])] == ["module.step", "put"]
 
 
-@pytest.mark.parametrize("name", ["get", "resolve", "tags_of", "history", "state_of"])
+@pytest.mark.parametrize(
+    "name", ["get", "_resolve", "_tags_of", "history", "_state_of"]
+)
 def test_piece_reads_inherit_the_containing_things_permission(grouped, name):
     root = new(grouped, owner="writer")
     piece = new(grouped, type="piece", root=root, owner="editor")

@@ -10,7 +10,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.group_grant("group" bigint, actor text, grantee text, mode text, expect text DEFAULT NULL)
+CREATE FUNCTION core.grant("group" bigint, actor text, grantee text, mode text, expect text DEFAULT NULL)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM core._group_types();
@@ -32,11 +32,11 @@ BEGIN
          OR r.data ? 'grants' AND pg_catalog.jsonb_typeof(r.data -> 'grants') IS DISTINCT FROM 'object')) THEN
         RAISE EXCEPTION 'Use a JSON object for group data and its grants member before changing grants';
     END IF;
-    RETURN core.patch($1, $2, ARRAY['grants', $3], pg_catalog.to_jsonb($4), expect => $5);
+    RETURN core._patch($1, $2, ARRAY['grants', $3], pg_catalog.to_jsonb($4), expect => $5);
 END;
 $$;
 
-CREATE FUNCTION core.groups_of(actor text) RETURNS bigint[]
+CREATE FUNCTION core._groups_of(actor text) RETURNS bigint[]
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE result bigint[];
 BEGIN
@@ -81,7 +81,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     WHERE $3 IS NULL OR thing.owner = $2 OR thing.id = ANY($3);
 $$;
 
-CREATE FUNCTION core.readable(ids bigint[], viewer text, groups bigint[]) RETURNS bigint[]
+CREATE FUNCTION core._readable_groups(ids bigint[], viewer text, groups bigint[]) RETURNS bigint[]
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM core._record_ids($1);
@@ -124,7 +124,7 @@ BEGIN
         FROM core.link_type AS t JOIN core.link_type AS s ON s.slug = COALESCE(t.inverse, t.slug)
         WHERE ($4 IS NULL AND t.inverse IS NULL) OR t.slug = ANY($4)
     ), edges AS MATERIALIZED (
-        SELECT i.id AS record, i.ord, l.id, k.slug AS type, core.successor(CASE WHEN l.src = i.id THEN l.dst ELSE l.src END) AS other,
+        SELECT i.id AS record, i.ord, l.id, k.slug AS type, core._successor(CASE WHEN l.src = i.id THEN l.dst ELSE l.src END) AS other,
             l.dst_name AS other_name, l.note, l.created_at, l.created_by
         FROM subjects AS i CROSS JOIN kinds AS k JOIN core.link AS l ON l.type = k.stored
         WHERE (NOT k.reverse AND l.src = i.id) OR (k.reverse AND l.dst = i.id)
@@ -139,7 +139,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.links_of(records bigint[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL,
+CREATE FUNCTION core.links(records bigint[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL,
     types text[] DEFAULT NULL, incoming boolean DEFAULT false)
 RETURNS TABLE (record bigint, id bigint, type text, other bigint, other_name text, title text, note jsonb, created_at timestamptz, created_by text)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$

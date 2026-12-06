@@ -183,7 +183,7 @@ def test_sql_and_python_hashes_agree_on_awkward_values(
     connection, type, title, text, data, blob
 ):
     actual = connection.execute(
-        "SELECT core.record_hash(%s, %s, %s, %s, %s)",
+        "SELECT core._record_hash(%s, %s, %s, %s, %s)",
         (
             type,
             title,
@@ -200,7 +200,7 @@ def test_reordering_nested_json_keys_does_not_change_the_hash(connection):
     b = {"é": [1, {"a": 1, "b": 2}], "long": {"a": 1, "zz": 2}}
     assert record_hash("note", data=a) == record_hash("note", data=b)
     assert connection.execute(
-        "SELECT core.record_hash(%s, NULL, NULL, %s, NULL) = core.record_hash(%s, NULL, NULL, %s, NULL)",
+        "SELECT core._record_hash(%s, NULL, NULL, %s, NULL) = core._record_hash(%s, NULL, NULL, %s, NULL)",
         ("note", Jsonb(a), "note", Jsonb(b)),
     ).fetchone()[0]
 
@@ -521,8 +521,8 @@ def test_edit_refuses_a_retired_row(connection):
 
 def test_edit_retypes_the_row_and_enqueues_the_new_types_artifacts(connection):
     id = new(connection)
-    connection.execute("SELECT core.embedding_partition('note')")
-    connection.execute("SELECT core.embedding_partition('plain')")
+    connection.execute("SELECT core._embedding_partition('note')")
+    connection.execute("SELECT core._embedding_partition('plain')")
     derived(connection, id)
     connection.execute("DELETE FROM core.work")
     assert edit(connection, id=id, actor="editor", type="plain")
@@ -603,8 +603,8 @@ def test_patch_obeys_the_same_expected_hash_conflict_rule(connection):
 def test_move_changes_place_and_owner_but_no_content_version_authorship_or_work(
     connection,
 ):
-    connection.execute("SELECT core.embedding_partition('note')")
-    connection.execute("SELECT core.embedding_partition('plain')")
+    connection.execute("SELECT core._embedding_partition('note')")
+    connection.execute("SELECT core._embedding_partition('plain')")
     root = new(connection)
     other = new(connection, type="plain")
     id = new(connection, type="piece", root=root, pos=1, owner="old")
@@ -1147,16 +1147,16 @@ def test_every_writer_works_with_pg_catalog_only_and_keeps_the_search_path(conne
 
 def test_record_functions_are_invokers_and_only_the_hash_is_immutable(connection):
     functions = [
-        "record_hash",
+        "_record_hash",
         "put",
         "edit",
-        "patch",
-        "move",
+        "_patch",
+        "_move",
         "retire",
         "restore",
-        "replace",
-        "commit",
-        "blank",
+        "_replace",
+        "_commit",
+        "_blank",
     ]
     rows = connection.execute(
         """SELECT p.proname, p.prosecdef, p.provolatile, l.lanname
@@ -1168,7 +1168,7 @@ def test_record_functions_are_invokers_and_only_the_hash_is_immutable(connection
     assert len(rows) == len(functions)
     for name, definer, volatility, language in rows:
         assert not definer and language == "plpgsql"
-        assert volatility == ("i" if name == "record_hash" else "v")
+        assert volatility == ("i" if name == "_record_hash" else "v")
 
 
 def test_a_decimal_document_is_hashed_the_same_way_when_put_in_sql(connection):
@@ -1393,20 +1393,20 @@ def test_blank_refuses_a_live_contained_row_that_was_restored_separately(connect
     assert snapshot(connection) == before
 
 
-@pytest.mark.parametrize("action", ["retire", "restore", "blank", "replace"])
+@pytest.mark.parametrize("action", ["retire", "restore", "_blank", "_replace"])
 def test_empty_batches_write_nothing(connection, action):
     before = snapshot(connection)
-    if action == "replace":
+    if action == "_replace":
         replace(connection, olds=[], news=[], actor="writer")
     else:
-        assert {"retire": retire, "restore": restore, "blank": blank}[action](
+        assert {"retire": retire, "restore": restore, "_blank": blank}[action](
             connection, ids=[], actor="writer"
         ) == []
     assert snapshot(connection) == before
 
 
 @pytest.mark.parametrize(
-    "action", ["edit", "patch", "move", "retire", "restore", "blank"]
+    "action", ["edit", "patch", "move", "retire", "restore", "_blank"]
 )
 def test_missing_record_ids_are_refused_instead_of_silently_ignored(connection, action):
     calls = {
@@ -1417,7 +1417,7 @@ def test_missing_record_ids_are_refused_instead_of_silently_ignored(connection, 
         "move": lambda: move(connection, id=999999, actor="writer", pos=1),
         "retire": lambda: retire(connection, ids=[999999], actor="writer"),
         "restore": lambda: restore(connection, ids=[999999], actor="writer"),
-        "blank": lambda: blank(connection, ids=[999999], actor="writer"),
+        "_blank": lambda: blank(connection, ids=[999999], actor="writer"),
     }
     before = snapshot(connection)
     with pytest.raises(psycopg.errors.RaiseException), connection.transaction():
@@ -1504,17 +1504,17 @@ def test_patch_says_to_use_an_integer_when_an_array_path_element_is_not_numeric(
     assert snapshot(connection) == before
 
 
-@pytest.mark.parametrize("action", ["retire", "restore", "blank", "replace"])
+@pytest.mark.parametrize("action", ["retire", "restore", "_blank", "_replace"])
 @pytest.mark.parametrize("ids", [None, [None], [[1]], "[0:0]={1}"])
 def test_batch_writers_refuse_null_multidimensional_or_non_one_based_id_arrays(
     connection, action, ids
 ):
     query = (
-        "SELECT core.replace(%s::bigint[], %s::bigint[], %s)"
-        if action == "replace"
+        "SELECT core._replace(%s::bigint[], %s::bigint[], %s)"
+        if action == "_replace"
         else f"SELECT core.{action}(%s::bigint[], %s)"
     )
-    params = (ids, ids, "writer") if action == "replace" else (ids, "writer")
+    params = (ids, ids, "writer") if action == "_replace" else (ids, "writer")
     before = snapshot(connection)
     with (
         pytest.raises(psycopg.errors.RaiseException, match="Pass"),

@@ -23,7 +23,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
         );
 $$;
 
-CREATE FUNCTION core.work_put(
+CREATE FUNCTION core._work_put(
     record bigint, artifact text,
     due_at timestamptz DEFAULT pg_catalog.statement_timestamp()
 ) RETURNS void
@@ -41,7 +41,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.work_claim(
+CREATE FUNCTION core.work_take(
     artifact text, h core.holder, n integer, lease interval
 ) RETURNS SETOF core.work
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -85,7 +85,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.work_renew(
+CREATE FUNCTION core._work_renew(
     record bigint, artifact text, h core.holder, lease interval
 ) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -101,18 +101,20 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.work_done(record bigint, artifact text, h core.holder) RETURNS boolean
-LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $$
-    WITH removed AS (
-        DELETE FROM core.work AS work
-        WHERE work.record = $1 AND work.artifact = $2
-          AND work.state = 'claimed' AND work.claimed_by = $3
-        RETURNING 1
-    )
-    SELECT EXISTS (SELECT 1 FROM removed);
+CREATE FUNCTION core.work_done(record bigint, artifact text, h core.holder,
+    error text DEFAULT NULL, retry_at timestamptz DEFAULT NULL) RETURNS boolean
+LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
+BEGIN
+    IF $4 IS NOT NULL THEN RETURN core._work_fail($1, $2, $3, $4, $5); END IF;
+    IF $5 IS NOT NULL THEN RAISE EXCEPTION 'Pass an error when supplying retry_at'; END IF;
+    DELETE FROM core.work AS work
+    WHERE work.record = $1 AND work.artifact = $2
+      AND work.state = 'claimed' AND work.claimed_by = $3;
+    RETURN FOUND;
+END;
 $$;
 
-CREATE FUNCTION core.work_fail(
+CREATE FUNCTION core._work_fail(
     record bigint, artifact text, h core.holder, error text, retry_at timestamptz
 ) RETURNS boolean
 LANGUAGE sql SECURITY INVOKER SET search_path = pg_catalog AS $$

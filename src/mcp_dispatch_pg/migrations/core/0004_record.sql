@@ -1,7 +1,7 @@
 -- Content hash framing, in field order type/title/text/data/blob:
 -- NULL = 00; nonnull = 01 || int8send(byte length) || bytes.
 -- Text and jsonb::text use UTF-8; blob uses raw bytes. SHA-256 is built into PG.
-CREATE FUNCTION core.record_hash(type text, title text, text text, data jsonb, blob bytea)
+CREATE FUNCTION core._record_hash(type text, title text, text text, data jsonb, blob bytea)
 RETURNS bytea LANGUAGE plpgsql IMMUTABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     fields bytea[] := ARRAY[pg_catalog.convert_to($1, 'UTF8'),
@@ -99,7 +99,7 @@ BEGIN
         CROSS JOIN LATERAL pg_catalog.unnest(t.derive) AS d(artifact)
         WHERE r.id = $1 AND pg_catalog.strpos(d.artifact, '@') = 0 ORDER BY d.artifact
     LOOP
-        PERFORM core.work_put($1, artifact);
+        PERFORM core._work_put($1, artifact);
     END LOOP;
 END;
 $$;
@@ -139,7 +139,7 @@ BEGIN
     INSERT INTO core.record AS r (type, title, text, data, blob, root, parent, pos, owner,
         tokens, hash, created_at, created_by)
     VALUES ($1, $3, $4, $5, $6, $7, $8, $9, $10, $11,
-        core.record_hash($1, $3, $4, $5, $6), pg_catalog.statement_timestamp(), $2)
+        core._record_hash($1, $3, $4, $5, $6), pg_catalog.statement_timestamp(), $2)
     RETURNING r.id INTO result;
     PERFORM core._record_work(result);
     PERFORM core._record_event(result, 'put', $2, $12);
@@ -196,7 +196,7 @@ BEGIN
         WHEN $6 IS NOT NULL THEN COALESCE(old.data, '{}'::jsonb) || $6 ELSE COALESCE($5, old.data) END;
     fresh.blob := CASE WHEN 'blob' = ANY($9) THEN NULL ELSE COALESCE($7, old.blob) END;
     PERFORM core._record_place(fresh.type, old.root, old.parent, old.id);
-    fresh.hash := core.record_hash(fresh.type, fresh.title, fresh.text, fresh.data, fresh.blob);
+    fresh.hash := core._record_hash(fresh.type, fresh.title, fresh.text, fresh.data, fresh.blob);
     IF fresh.hash = old.hash THEN RETURN false; END IF;
     SELECT t.history INTO keep_history FROM core.type AS t WHERE t.slug = old.type;
     IF keep_history THEN
@@ -227,7 +227,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.patch(
+CREATE FUNCTION core._patch(
     id bigint, actor text, path text[], value jsonb DEFAULT NULL,
     expect text DEFAULT NULL, note jsonb DEFAULT NULL
 ) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -286,7 +286,7 @@ EXCEPTION WHEN invalid_text_representation THEN
 END;
 $$;
 
-CREATE FUNCTION core.move(
+CREATE FUNCTION core._move(
     id bigint, actor text, root bigint DEFAULT NULL, parent bigint DEFAULT NULL,
     pos double precision DEFAULT NULL, owner text DEFAULT NULL,
     clear text[] DEFAULT '{}', note jsonb DEFAULT NULL
@@ -430,7 +430,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.replace(olds bigint[], news bigint[], actor text, note jsonb DEFAULT NULL)
+CREATE FUNCTION core._replace(olds bigint[], news bigint[], actor text, note jsonb DEFAULT NULL)
 RETURNS void LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE pair record; taken bigint[]; watermark bigint;
 BEGIN
@@ -480,7 +480,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.commit(
+CREATE FUNCTION core._commit(
     record bigint, holder text, actor text, media text DEFAULT NULL, note jsonb DEFAULT NULL
 ) RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE draft core.working%ROWTYPE; blob_hash bytea; changed boolean; watermark bigint; clears text[] := '{}';
@@ -493,7 +493,7 @@ BEGIN
         RAISE EXCEPTION 'Open the working copy with the full 32-byte record hash';
     END IF;
     IF draft.bytes IS NOT NULL THEN
-        blob_hash := core.blob_put(draft.bytes, $4);
+        blob_hash := core._blob_put(draft.bytes, $4);
     END IF;
     IF draft.title IS NULL THEN clears := pg_catalog.array_append(clears, 'title'); END IF;
     IF draft.text IS NULL THEN clears := pg_catalog.array_append(clears, 'text'); END IF;
@@ -512,7 +512,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.blank(ids bigint[], actor text, note jsonb DEFAULT NULL)
+CREATE FUNCTION core._blank(ids bigint[], actor text, note jsonb DEFAULT NULL)
 RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE targets bigint[]; result bigint[]; named bigint; carried bigint;
 BEGIN

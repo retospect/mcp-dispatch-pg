@@ -2,6 +2,80 @@
 
 ## Unreleased
 
+- Limit the public SQL surface to 24 names; all other functions are private parts.
+- Fold removal into tag/link/name/state, derived groups into derive, and failures into work_done.
+- Add bounded sweep with caller-supplied retirement ages and external blob paths, and one anchor creator.
+- Preserve existing Python wrapper names and add matching public wrappers.
+- Rewrite prerelease migrations in place; install on a fresh disposable database.
+
+SQL function renames from 0.1.0a1 (Python wrapper names are preserved):
+
+| Old name | New name |
+| --- | --- |
+| `alias_put` | `name` |
+| `alias_remove` | `_alias_remove` |
+| `anchor_code` | `_anchor_code` |
+| `anchor_part` | `_anchor_part` |
+| `anchor_remove` | `_anchor_remove` |
+| `anchor_resolve` | `_anchor_resolve` |
+| `anchor_text` | `_anchor_text` |
+| `attend` | `_attend` |
+| `blank` | `_blank` |
+| `blob_put` | `_blob_put` |
+| `blob_put_path` | `_blob_put_path` |
+| `blob_sweep` | `_blob_sweep` |
+| `body` | `_body` |
+| `commit` | `_commit` |
+| `count` | `_count` |
+| `embedding_index` | `index` |
+| `embedding_partition` | `_embedding_partition` |
+| `embedding_put` | `_embedding_put` |
+| `file_id` | `_file_id` |
+| `file_names` | `_file_names` |
+| `file_set` | `_file_set` |
+| `file_versions` | `_file_versions` |
+| `group_grant` | `grant` |
+| `groups_of` | `_groups_of` |
+| `keyword_put` | `_keyword_put` |
+| `link_note` | `_link_note` |
+| `link_put` | `link` |
+| `link_remove` | `_link_remove` |
+| `links_of` | `links` |
+| `move` | `_move` |
+| `nearest` | `_nearest` |
+| `patch` | `_patch` |
+| `pos_after` | `_pos_after` |
+| `pos_last` | `_pos_last` |
+| `purge_retired` | `_purge_retired` |
+| `readable` | `_readable_groups` |
+| `record_hash` | `_record_hash` |
+| `replace` | `_replace` |
+| `resolve` | `_resolve` |
+| `search` | `_search` |
+| `state_of` | `_state_of` |
+| `state_put` | `_state_put` |
+| `state_remove` | `_state_remove` |
+| `successor` | `_successor` |
+| `summary_put` | `_summary_put` |
+| `tag_id` | `_tag_id` |
+| `tag_namespace` | `_tag_namespace` |
+| `tag_sweep` | `_tag_sweep` |
+| `tags_of` | `_tags_of` |
+| `untag` | `_untag` |
+| `versions` | `_versions` |
+| `walk` | `_walk` |
+| `work_claim` | `work_take` |
+| `work_fail` | `_work_fail` |
+| `work_put` | `_work_put` |
+| `work_renew` | `_work_renew` |
+
+`tag` adds trailing `remove boolean=false`; `link` and `name` add the same
+argument to their former put signatures. `state(key text, value jsonb,
+record bigint=NULL)` calls the private state writers; SQL NULL removes a key.
+`work_done` adds `error text=NULL, retry_at timestamptz=NULL` for failure handling.
+The renamed private removal and derived writers remain available to package parts.
+
+
 - Add batch record retrieval, typed handle resolution, direct tag/state readers and document bodies.
 - Add bounded breadth-first link walks and batch link hops sharing one group-membership read.
 - Add thing filters and counts using one statement builder, paged event history and version reads.

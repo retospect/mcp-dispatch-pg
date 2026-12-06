@@ -22,7 +22,7 @@ def summary_put(
     return bool(
         _call(
             connection,
-            "SELECT core.summary_put(%s, %s, %s, %s, %s)",
+            "SELECT core._summary_put(%s, %s, %s, %s, %s)",
             (record, kind, text, of_hash, actor),
         )
     )
@@ -40,7 +40,7 @@ def keyword_put(
     return bool(
         _call(
             connection,
-            "SELECT core.keyword_put(%s, %s::text[], %s::numeric[], %s)",
+            "SELECT core._keyword_put(%s, %s::text[], %s::numeric[], %s)",
             (record, list(terms), list(numbers), of_hash),
         )
     )
@@ -59,7 +59,42 @@ def embedding_put(
     return bool(
         _call(
             connection,
-            "SELECT core.embedding_put(%s, %s, %s, %s::public.vector, %s)",
+            "SELECT core._embedding_put(%s, %s, %s, %s::public.vector, %s)",
             (record, embedder, part, "[" + ",".join(map(str, vector)) + "]", of_hash),
+        )
+    )
+
+
+def derive(
+    connection: Connection[Any],
+    *,
+    record: int,
+    of_hash: bytes,
+    actor: str,
+    summary: str | None = None,
+    kind: str | None = None,
+    terms: Sequence[str] | None = None,
+    numbers: Sequence[Decimal | int | float] | None = None,
+    vector: Sequence[float] | None = None,
+    embedder: str | None = None,
+    part: str | None = None,
+) -> bool:
+    """Store complete derived groups guarded by one source content hash."""
+    return bool(
+        _call(
+            connection,
+            "SELECT core.derive(%s, %s, %s, %s, %s, %s::text[], %s::numeric[], %s::public.vector, %s, %s)",
+            (
+                record,
+                of_hash,
+                actor,
+                summary,
+                kind,
+                None if terms is None else list(terms),
+                None if numbers is None else list(numbers),
+                None if vector is None else "[" + ",".join(map(str, vector)) + "]",
+                embedder,
+                part,
+            ),
         )
     )

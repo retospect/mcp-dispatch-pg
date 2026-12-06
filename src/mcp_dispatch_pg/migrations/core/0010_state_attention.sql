@@ -1,4 +1,4 @@
-CREATE FUNCTION core.state_put(key text, value jsonb, record bigint DEFAULT NULL) RETURNS boolean
+CREATE FUNCTION core._state_put(key text, value jsonb, record bigint DEFAULT NULL) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR $1 !~ '^[a-z][a-z0-9_-]*\..+$' OR $2 IS NULL THEN
@@ -12,7 +12,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.state_remove(key text, record bigint DEFAULT NULL) RETURNS boolean
+CREATE FUNCTION core._state_remove(key text, record bigint DEFAULT NULL) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR $1 !~ '^[a-z][a-z0-9_-]*\..+$' THEN
@@ -23,7 +23,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.attend(records bigint[], what text) RETURNS void
+CREATE FUNCTION core._attend(records bigint[], what text) RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     PERFORM core._record_ids($1);

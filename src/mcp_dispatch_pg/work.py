@@ -32,10 +32,10 @@ def work_put(
 ) -> None:
     """Enqueue or invalidate a claim; None selects the statement's current time."""
     if due_at is None:
-        connection.execute("SELECT core.work_put(%s, %s)", (record, artifact))
+        connection.execute("SELECT core._work_put(%s, %s)", (record, artifact))
     else:
         connection.execute(
-            "SELECT core.work_put(%s, %s, %s)", (record, artifact, due_at)
+            "SELECT core._work_put(%s, %s, %s)", (record, artifact, due_at)
         )
 
 
@@ -51,7 +51,7 @@ def work_claim(
         """SELECT w.record, w.artifact, w.state, w.attempts, w.error, w.due_at,
                   w.claimed_at, (w.claimed_by).host, (w.claimed_by).process,
                   (w.claimed_by).boot, w.lease_until
-           FROM core.work_claim(%s, ROW(%s, %s, %s)::core.holder, %s, %s) AS w
+           FROM core.work_take(%s, ROW(%s, %s, %s)::core.holder, %s, %s) AS w
            ORDER BY w.due_at""",
         (artifact, h.host, h.process, h.boot, n, lease),
     ).fetchall()
@@ -80,7 +80,7 @@ def work_renew(
 ) -> bool:
     """Set this holder's lease end relative to the current statement time."""
     row = connection.execute(
-        "SELECT core.work_renew(%s, %s, ROW(%s, %s, %s)::core.holder, %s)",
+        "SELECT core._work_renew(%s, %s, ROW(%s, %s, %s)::core.holder, %s)",
         (record, artifact, h.host, h.process, h.boot, lease),
     ).fetchone()
     assert row is not None
@@ -88,12 +88,17 @@ def work_renew(
 
 
 def work_done(
-    connection: Connection[Any], record: int, artifact: str, h: Holder
+    connection: Connection[Any],
+    record: int,
+    artifact: str,
+    h: Holder,
+    error: str | None = None,
+    retry_at: datetime | None = None,
 ) -> bool:
-    """Delete work only while its claim still belongs to this holder."""
+    """Finish a held claim, or requeue/park it when an error is supplied."""
     row = connection.execute(
-        "SELECT core.work_done(%s, %s, ROW(%s, %s, %s)::core.holder)",
-        (record, artifact, h.host, h.process, h.boot),
+        "SELECT core.work_done(%s, %s, ROW(%s, %s, %s)::core.holder, %s, %s)",
+        (record, artifact, h.host, h.process, h.boot, error, retry_at),
     ).fetchone()
     assert row is not None
     return bool(row[0])
@@ -109,8 +114,19 @@ def work_fail(
 ) -> bool:
     """Requeue at retry_at, or park failed work when retry_at is None."""
     row = connection.execute(
-        "SELECT core.work_fail(%s, %s, ROW(%s, %s, %s)::core.holder, %s, %s)",
+        "SELECT core._work_fail(%s, %s, ROW(%s, %s, %s)::core.holder, %s, %s)",
         (record, artifact, h.host, h.process, h.boot, error, retry_at),
     ).fetchone()
     assert row is not None
     return bool(row[0])
+
+
+def work_take(
+    connection: Connection[Any],
+    artifact: str,
+    h: Holder,
+    n: int,
+    lease: timedelta,
+) -> list[Work]:
+    """Take due work; commit the claim before starting slow work."""
+    return work_claim(connection, artifact, h, n, lease)

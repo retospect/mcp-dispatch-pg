@@ -21,7 +21,7 @@ def group_grant(
     return bool(
         _call(
             connection,
-            "SELECT core.group_grant(%s, %s, %s, %s, %s)",
+            "SELECT core.grant(%s, %s, %s, %s, %s)",
             (group, actor, grantee, mode, expect),
         )
     )
@@ -29,7 +29,7 @@ def group_grant(
 
 def groups_of(connection: Connection[Any], *, actor: str) -> list[int]:
     """Return live groups granting this actor read or add, ordered by id."""
-    return cast(list[int], _call(connection, "SELECT core.groups_of(%s)", (actor,)))
+    return cast(list[int], _call(connection, "SELECT core._groups_of(%s)", (actor,)))
 
 
 def readable(
@@ -44,7 +44,27 @@ def readable(
         list[int],
         _call(
             connection,
-            "SELECT core.readable(%s::bigint[], %s, %s::bigint[])",
+            "SELECT core._readable_groups(%s::bigint[], %s, %s::bigint[])",
             (list(ids), viewer, None if groups is None else list(groups)),
         ),
+    )
+
+
+def grant(
+    connection: Connection[Any],
+    *,
+    group: int,
+    actor: str,
+    grantee: str,
+    mode: Literal["read", "add", "none"] | None,
+    expect: str | None = None,
+) -> bool:
+    """Change one versioned group grant with an optional expected hash."""
+    return group_grant(
+        connection,
+        group=group,
+        actor=actor,
+        grantee=grantee,
+        mode=mode,
+        expect=expect,
     )

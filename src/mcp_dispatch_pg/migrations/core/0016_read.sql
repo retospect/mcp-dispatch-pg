@@ -35,7 +35,7 @@ BEGIN
     RETURN QUERY
     WITH candidates AS MATERIALIZED (
         SELECT i.id AS asked, i.ord, r AS record FROM pg_catalog.unnest($1) WITH ORDINALITY AS i(id, ord)
-        JOIN core.record AS r ON r.id = CASE WHEN $4 THEN core.successor(i.id) ELSE i.id END
+        JOIN core.record AS r ON r.id = CASE WHEN $4 THEN core._successor(i.id) ELSE i.id END
     ), allowed AS MATERIALIZED (
         SELECT core._readable(COALESCE(pg_catalog.array_agg((c.record).id), '{}'::bigint[]), $2, members) AS ids FROM candidates AS c
     )
@@ -55,7 +55,7 @@ LANGUAGE sql IMMUTABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     FROM (SELECT COALESCE(NULLIF(pg_catalog.ltrim($1, '0'), ''), '0') AS digits) AS v;
 $$;
 
-CREATE FUNCTION core.resolve(handles text[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
+CREATE FUNCTION core._resolve(handles text[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
 RETURNS TABLE (handle text, record bigint)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE members bigint[] := core._group_members($3);
@@ -66,7 +66,7 @@ BEGIN
     PERFORM core._read_texts($1);
     RETURN QUERY
     WITH parsed AS MATERIALIZED (
-        SELECT i.handle, i.ord, picked.type, core.successor(CASE
+        SELECT i.handle, i.ord, picked.type, core._successor(CASE
             WHEN pg_catalog.strpos(i.handle, ':') > 0 THEN a.record
             WHEN i.handle ~ '^[0-9]+$' THEN core._handle_id(i.handle)
             ELSE picked.id END) AS id
@@ -84,7 +84,7 @@ BEGIN
     ), candidates AS MATERIALIZED (
         SELECT p.handle, p.ord, r.id FROM parsed AS p JOIN core.record AS r ON r.id = p.id
         LEFT JOIN core.record AS present ON present.id = CASE WHEN r.version THEN r.replaced_by ELSE r.id END
-        LEFT JOIN core.record AS thing ON thing.id = core.successor(COALESCE(present.root, present.id))
+        LEFT JOIN core.record AS thing ON thing.id = core._successor(COALESCE(present.root, present.id))
         WHERE p.type IS NULL OR p.type IN (r.type, thing.type)
     ), allowed AS MATERIALIZED (
         SELECT core._readable(COALESCE(pg_catalog.array_agg(c.id), '{}'::bigint[]), $2, members) AS ids FROM candidates AS c
@@ -94,14 +94,14 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.tags_of(ids bigint[], namespaces text[] DEFAULT NULL, viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
+CREATE FUNCTION core._tags_of(ids bigint[], namespaces text[] DEFAULT NULL, viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
 RETURNS TABLE (record bigint, namespace text, tag bigint, value text, expires_at timestamptz)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE allowed bigint[];
 BEGIN
     PERFORM core._record_ids($1);
     PERFORM core._read_texts($2);
-    allowed := core.readable($1, $3, $4);
+    allowed := core._readable_groups($1, $3, $4);
     RETURN QUERY
     SELECT t.record, t.namespace, t.tag,
         COALESCE(a.value, CASE WHEN t.namespace = '' THEN r.title ELSE t.namespace || ':' || r.title END), t.expires_at
@@ -117,7 +117,7 @@ $$;
 -- A named composite allows depth to name both the argument and result column.
 CREATE TYPE core.walk_result AS (record bigint, depth integer, via bigint, source bigint);
 
-CREATE FUNCTION core.walk(ids bigint[], types text[], depth integer, incoming boolean DEFAULT false,
+CREATE FUNCTION core._walk(ids bigint[], types text[], depth integer, incoming boolean DEFAULT false,
     viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL, cap integer DEFAULT 10000)
 RETURNS SETOF core.walk_result
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -136,8 +136,8 @@ BEGIN
         RAISE EXCEPTION 'Pass a nonnegative walk cap';
     END IF;
     WITH starts AS MATERIALIZED (
-        SELECT core.successor(u.id) AS id, pg_catalog.min(u.ord) AS ord
-        FROM pg_catalog.unnest($1) WITH ORDINALITY AS u(id, ord) GROUP BY core.successor(u.id)
+        SELECT core._successor(u.id) AS id, pg_catalog.min(u.ord) AS ord
+        FROM pg_catalog.unnest($1) WITH ORDINALITY AS u(id, ord) GROUP BY core._successor(u.id)
     ), allowed AS MATERIALIZED (
         SELECT core._readable(COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]), $5, members) AS ids FROM starts AS s
     )
@@ -175,7 +175,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.body(roots bigint[], types text[] DEFAULT NULL, viewer text DEFAULT NULL,
+CREATE FUNCTION core._body(roots bigint[], types text[] DEFAULT NULL, viewer text DEFAULT NULL,
     groups bigint[] DEFAULT NULL, retired boolean DEFAULT false)
 RETURNS TABLE (root bigint, depth integer, record core.record)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -186,7 +186,7 @@ BEGIN
     IF $5 IS NULL THEN
         RAISE EXCEPTION 'Pass a nonnull retired flag';
     END IF;
-    allowed := core.readable($1, $3, $4);
+    allowed := core._readable_groups($1, $3, $4);
     RETURN QUERY
     WITH RECURSIVE subjects AS MATERIALIZED (
         SELECT r.id, i.ord FROM pg_catalog.unnest($1) WITH ORDINALITY AS i(id, ord)
@@ -265,7 +265,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.count(types text[], tags bigint[] DEFAULT NULL, none_of bigint[] DEFAULT NULL,
+CREATE FUNCTION core._count(types text[], tags bigint[] DEFAULT NULL, none_of bigint[] DEFAULT NULL,
     parent bigint DEFAULT NULL, owner text DEFAULT NULL, data jsonb DEFAULT NULL,
     since timestamptz DEFAULT NULL, until timestamptz DEFAULT NULL, retired boolean DEFAULT false,
     viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
@@ -281,7 +281,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.search(q text, types text[], n integer DEFAULT 20, tags bigint[] DEFAULT NULL,
+CREATE FUNCTION core._search(q text, types text[], n integer DEFAULT 20, tags bigint[] DEFAULT NULL,
     among bigint[] DEFAULT NULL, viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL, mode text DEFAULT 'web')
 RETURNS TABLE (record bigint, root bigint, type text, rank real, headline text)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
@@ -337,26 +337,26 @@ BEGIN
     IF $4 IS NULL OR $4 < 1 OR $4 > 1000 THEN
         RAISE EXCEPTION 'Pass a history count between 1 and 1000';
     END IF;
-    allowed := core.readable($1, $2, $3);
+    allowed := core._readable_groups($1, $2, $3);
     RETURN QUERY SELECT e.* FROM core.event AS e
     WHERE e.record = ANY(allowed) AND ($5 IS NULL OR e.id < $5) ORDER BY e.id DESC LIMIT $4;
 END;
 $$;
 
-CREATE FUNCTION core.versions(ids bigint[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
+CREATE FUNCTION core._versions(ids bigint[], viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
 RETURNS TABLE (asked bigint, record core.record)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE allowed bigint[];
 BEGIN
     PERFORM core._record_ids($1);
-    allowed := core.readable($1, $2, $3);
+    allowed := core._readable_groups($1, $2, $3);
     RETURN QUERY SELECT i.id, r FROM pg_catalog.unnest($1) WITH ORDINALITY AS i(id, ord)
     JOIN core.record AS r ON r.replaced_by = i.id AND r.version
     WHERE i.id = ANY(allowed) ORDER BY i.ord, r.id DESC;
 END;
 $$;
 
-CREATE FUNCTION core.state_of(records bigint[], keys text[] DEFAULT NULL, viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
+CREATE FUNCTION core._state_of(records bigint[], keys text[] DEFAULT NULL, viewer text DEFAULT NULL, groups bigint[] DEFAULT NULL)
 RETURNS SETOF core.state
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE allowed bigint[];
@@ -365,7 +365,7 @@ BEGIN
         RAISE EXCEPTION 'Pass a nonnull one-dimensional array indexed from 1; a null id requests global state';
     END IF;
     PERFORM core._read_texts($2);
-    allowed := core.readable(pg_catalog.array_remove($1, NULL), $3, $4);
+    allowed := core._readable_groups(pg_catalog.array_remove($1, NULL), $3, $4);
     RETURN QUERY SELECT s.* FROM core.state AS s
     WHERE (s.record = ANY(allowed) OR (s.record IS NULL AND pg_catalog.array_position($1, NULL) IS NOT NULL))
         AND ($2 IS NULL OR s.key = ANY($2)) ORDER BY s.record NULLS FIRST, s.key;

@@ -14,26 +14,26 @@ from mcp_dispatch_pg.tag import tag, tag_id, tag_namespace, tag_sweep, untag
 from tests.content import new
 
 WRITERS = [
-    "blob_put",
-    "blob_put_path",
-    "blob_sweep",
+    "_blob_put",
+    "_blob_put_path",
+    "_blob_sweep",
     "purge",
-    "purge_retired",
-    "link_put",
-    "link_note",
-    "link_remove",
-    "alias_put",
-    "alias_remove",
-    "tag_namespace",
-    "tag_id",
+    "_purge_retired",
+    "link",
+    "_link_note",
+    "_link_remove",
+    "name",
+    "_alias_remove",
+    "_tag_namespace",
+    "_tag_id",
     "tag",
-    "untag",
-    "tag_sweep",
+    "_untag",
+    "_tag_sweep",
 ]
 ACTOR_WRITERS = [
     name
     for name in WRITERS
-    if name not in {"blob_put", "blob_put_path", "blob_sweep", "tag_sweep"}
+    if name not in {"_blob_put", "_blob_put_path", "_blob_sweep", "_tag_sweep"}
 ]
 
 
@@ -46,24 +46,24 @@ def operations(connection, actor="writer"):
     retire(connection, ids=[b], actor="writer")
     return {
         "purge": lambda: purge(connection, ids=[b], actor=actor),
-        "purge_retired": lambda: purge_retired(
+        "_purge_retired": lambda: purge_retired(
             connection, type="cache", before=datetime.now(UTC), actor=actor
         ),
-        "link_put": lambda: link_put(
+        "link": lambda: link_put(
             connection, src=a, dst=b, type="cites", actor=actor, note={"changed": 1}
         ),
-        "link_note": lambda: link_note(connection, id=id, actor=actor, note={"a": 1}),
-        "link_remove": lambda: link_remove(connection, ids=[id], actor=actor),
-        "alias_put": lambda: alias_put(
+        "_link_note": lambda: link_note(connection, id=id, actor=actor, note={"a": 1}),
+        "_link_remove": lambda: link_remove(connection, ids=[id], actor=actor),
+        "name": lambda: alias_put(
             connection, scheme="id", value=str(b), record=b, actor=actor
         ),
-        "alias_remove": lambda: alias_remove(
+        "_alias_remove": lambda: alias_remove(
             connection, scheme="old", value=str(b), actor=actor
         ),
-        "tag_namespace": lambda: tag_namespace(connection, name="AXIS", actor=actor),
-        "tag_id": lambda: tag_id(connection, name="AXIS:value", actor=actor),
+        "_tag_namespace": lambda: tag_namespace(connection, name="AXIS", actor=actor),
+        "_tag_id": lambda: tag_id(connection, name="AXIS:value", actor=actor),
         "tag": lambda: tag(connection, records=[a], tag=marker, actor=actor),
-        "untag": lambda: untag(connection, records=[b], tag=marker, actor=actor),
+        "_untag": lambda: untag(connection, records=[b], tag=marker, actor=actor),
     }
 
 
@@ -79,7 +79,7 @@ def test_every_actor_writer_requires_a_registered_actor_before_any_other_work(
         operation()
 
 
-@pytest.mark.parametrize("function", ["purge", "link_remove", "tag", "untag"])
+@pytest.mark.parametrize("function", ["purge", "_link_remove", "tag", "_untag"])
 @pytest.mark.parametrize(
     "array",
     [
@@ -95,7 +95,7 @@ def test_batch_writers_refuse_null_multidimensional_and_non_one_based_arrays(
     marker = tag_id(content, name="marker", actor="writer")
     args = (
         f"{array}, 'writer'"
-        if function in {"purge", "link_remove"}
+        if function in {"purge", "_link_remove"}
         else f"{array}, {marker}, 'writer'"
     )
     with (
@@ -220,7 +220,7 @@ def test_the_new_partial_indexes_cover_waiting_names_and_expiration(content):
 
 
 @pytest.mark.parametrize(
-    "name", ["link_put", "alias_put", "alias_remove", "tag_namespace", "tag_id"]
+    "name", ["link", "name", "_alias_remove", "_tag_namespace", "_tag_id"]
 )
 def test_name_writers_and_acyclic_links_refuse_a_fixed_repeatable_read_snapshot(
     content, name
@@ -233,7 +233,7 @@ def test_name_writers_and_acyclic_links_refuse_a_fixed_repeatable_read_snapshot(
             pytest.raises(psycopg.Error, match="READ COMMITTED"),
             content.transaction(),
         ):
-            if name == "link_put":
+            if name == "link":
                 link_put(content, src=a, dst=b, type="tree", actor="writer")
             else:
                 operation()

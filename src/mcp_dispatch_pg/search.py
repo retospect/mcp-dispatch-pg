@@ -36,7 +36,7 @@ def nearest(
 ) -> list[Nearest]:
     """Return nearest vectors across types under all supplied filters."""
     rows = connection.execute(
-        "SELECT record, root, type, part, distance FROM core.nearest(%s::public.vector, %s, %s::text[], %s, %s::bigint[], %s::bigint[], %s, %s::bigint[], %s, %s)",
+        "SELECT record, root, type, part, distance FROM core._nearest(%s::public.vector, %s, %s::text[], %s, %s::bigint[], %s::bigint[], %s, %s::bigint[], %s, %s)",
         (
             "[" + ",".join(map(str, q)) + "]",
             embedder,
@@ -55,6 +55,9 @@ def nearest(
 
 def embedding_index(connection: Connection[Any], *, type: str, embedder: str) -> str:
     """Build/reuse an HNSW index, blocking partition writes during the build."""
-    return str(
-        _call(connection, "SELECT core.embedding_index(%s, %s)", (type, embedder))
-    )
+    return str(_call(connection, "SELECT core.index(%s, %s)", (type, embedder)))
+
+
+def index(connection: Connection[Any], *, type: str, embedder: str) -> str:
+    """Build/reuse a vector index in a transaction after bulk loading."""
+    return embedding_index(connection, type=type, embedder=embedder)

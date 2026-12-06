@@ -217,7 +217,7 @@ def test_promoting_a_type_preserves_existing_vectors_and_future_routing(connecti
         "INSERT INTO core.embedding (record, embedder, part, vector, of_hash, type, root) VALUES (10, 'small', 'body', '[1,2,3]', 'hash'::bytea, 'note', 10)"
     )
     partition = connection.execute(
-        "SELECT core.embedding_partition('note')"
+        "SELECT core._embedding_partition('note')"
     ).fetchone()[0]
     assert (
         connection.execute(
@@ -226,7 +226,7 @@ def test_promoting_a_type_preserves_existing_vectors_and_future_routing(connecti
         == partition
     )
     assert (
-        connection.execute("SELECT core.embedding_partition('note')").fetchone()[0]
+        connection.execute("SELECT core._embedding_partition('note')").fetchone()[0]
         == partition
     )
     connection.execute(

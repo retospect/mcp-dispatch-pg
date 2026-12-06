@@ -14,7 +14,7 @@ def state_put(
     return bool(
         _call(
             connection,
-            "SELECT core.state_put(%s, %s, %s)",
+            "SELECT core._state_put(%s, %s, %s)",
             (key, _json(value), record),
         )
     )
@@ -24,4 +24,13 @@ def state_remove(
     connection: Connection[Any], *, key: str, record: int | None = None
 ) -> bool:
     """Remove a state value and report whether it existed."""
-    return bool(_call(connection, "SELECT core.state_remove(%s, %s)", (key, record)))
+    return bool(_call(connection, "SELECT core._state_remove(%s, %s)", (key, record)))
+
+
+def state(
+    connection: Connection[Any], *, key: str, value: Data, record: int | None = None
+) -> bool:
+    """Set JSON state; None removes the key, Jsonb(None) stores JSON null."""
+    return bool(
+        _call(connection, "SELECT core.state(%s, %s, %s)", (key, _json(value), record))
+    )

@@ -61,6 +61,89 @@ Database tests skip unless `MCP_DISPATCH_PG_TEST_URL` is set. Use a disposable
 Postgres server with pgvector and a role allowed to create/drop databases and install vector;
 each test creates and drops its own database. CI uses PostgreSQL 17.
 
+## The surface
+
+Schema `core` exposes exactly these 24 function names. Every other function is
+a private part that no host calls and that may change without notice. A leading
+underscore marks those parts; this naming contract is not a privilege boundary.
+All functions are SECURITY INVOKER and set only a function-local
+`search_path=pg_catalog`; calls leave the caller's path and transaction intact.
+
+The SQL signatures below show defaults with `=`. Python takes a connection
+first; the public content wrappers take the other arguments by keyword.
+
+| SQL signature | Behavior |
+| --- | --- |
+| `core.get(ids bigint[], viewer text=NULL, groups bigint[]=NULL, follow boolean=true) -> TABLE (asked bigint, record core.record)` | Read records in input order, optionally following a replacement. |
+| `core.find(types text[], tags bigint[]=NULL, none_of bigint[]=NULL, parent bigint=NULL, owner text=NULL, data jsonb=NULL, since timestamptz=NULL, until timestamptz=NULL, retired boolean=false, "order" text='created', n integer=50, skip integer=0, viewer text=NULL, groups bigint[]=NULL) -> SETOF core.record` | Find things with conjunctive filters and bounded pagination. |
+| `core.links(records bigint[], viewer text=NULL, groups bigint[]=NULL, types text[]=NULL, incoming boolean=false) -> TABLE (record bigint, id bigint, type text, other bigint, other_name text, title text, note jsonb, created_at timestamptz, created_by text)` | Read a batch of permission-aware outgoing or incoming link hops. |
+| `core.history(ids bigint[], viewer text=NULL, groups bigint[]=NULL, n integer=100, before bigint=NULL) -> SETOF core.event` | Page record events newest first. |
+| `core.put(type text, actor text, title text=NULL, text text=NULL, data jsonb=NULL, blob bytea=NULL, root bigint=NULL, parent bigint=NULL, pos double precision=NULL, owner text=NULL, tokens integer=NULL, note jsonb=NULL) -> bigint` | Create one record and enqueue its immediate derived work. |
+| `core.edit(id bigint, actor text, title text=NULL, text text=NULL, data jsonb=NULL, merge jsonb=NULL, blob bytea=NULL, type text=NULL, clear text[]='{}', expect text=NULL, tokens integer=NULL, note jsonb=NULL) -> boolean` | Edit content with history and an optional expected hash. |
+| `core.retire(ids bigint[], actor text, note jsonb=NULL, below boolean=false) -> bigint[]` | Retire records and their pieces, optionally including descendant things. |
+| `core.restore(ids bigint[], actor text, note jsonb=NULL) -> bigint[]` | Restore records and matching pieces and requeue derived work. |
+| `core.tag(records bigint[], tag bigint, actor text, expires_at timestamptz=NULL, note jsonb=NULL, remove boolean=false) -> bigint[]` | Add a tag or, with remove=true, remove it and return changed record ids. |
+| `core.link(src bigint, type text, actor text, dst bigint=NULL, dst_name text=NULL, note jsonb=NULL, pin boolean=false, remove boolean=false) -> bigint` | Put a normalized link or remove its named endpoints, returning its id or NULL for an absent removal. |
+| `core.name(scheme text, value text, record bigint, actor text, move boolean=false, remove boolean=false) -> boolean` | Register or move an alias, or remove it with remove=true, reporting a change. |
+| `core.state(key text, value jsonb, record bigint=NULL) -> boolean` | Set a state key or remove it with SQL NULL; JSON null remains a value. |
+| `core.derive(record bigint, of_hash bytea, actor text, summary text=NULL, kind text=NULL, terms text[]=NULL, numbers numeric[]=NULL, vector public.vector=NULL, embedder text=NULL, part text=NULL) -> boolean` | Store each supplied complete group for the current source hash, returning whether anything was stored. |
+| `core.work_take(artifact text, h core.holder, n integer, lease interval) -> SETOF core.work` | Claim due work for a holder; commit the claim before starting slow work. |
+| `core.work_done(record bigint, artifact text, h core.holder, error text=NULL, retry_at timestamptz=NULL) -> boolean` | Complete a held claim, or requeue/park it with an error and optional retry time. |
+| `core.sweep(actor text, older_than interval=interval '1 day', retired_after jsonb='{}', n integer=1000) -> TABLE (blob_paths text[], blobs bigint, tags bigint, records bigint)` | Collect expired tags, retired records past supplied type ages, then unused blobs. |
+| `core.purge(ids bigint[], actor text) -> bigint[]` | Physically remove purge-enabled records and their dependent content. |
+| `core.index(type text, embedder text) -> text` | Build or reuse a vector index in a separate transaction after bulk loading. |
+| `core.grant("group" bigint, actor text, grantee text, mode text, expect text=NULL) -> boolean` | Change one versioned group grant with an optional expected hash. |
+| `core.anchor(target_type text, place jsonb, quote text, fingerprint text, note text=NULL) -> bigint` | Create an immutable text, code or part observation with its initial resolution. |
+| `core.holder_beat(h core.holder) -> void` | Record the current process boot for lease liveness. |
+| `core.lease_dead(h core.holder, lease_until timestamptz) -> boolean` | Check lease expiry or a changed process boot. |
+| `core.event_put(event text, actor text, payload jsonb=NULL, record bigint=NULL, run bigint=NULL) -> bigint` | Append a module log line attached to a record, run, or both. |
+| `core.event_remove(run bigint) -> bigint` | Remove only a run’s recordless log lines and return their count. |
+
+The matching Python functions live in `read` (`get`, `find`, `history`), `link`
+(`link`, `links`), `record` (`put`, `edit`, `retire`, `restore`, `purge`), `tag`,
+`alias` (`name`), `state`, `derived` (`derive`), `work` (`work_take`, `work_done`),
+`upkeep` (`sweep`), `search` (`index`), `group` (`grant`) and `anchor`.
+The module support functions `holder_beat` and `lease_dead` retain their SQL
+signatures; pool heartbeats use `holder_beat` internally.
+Existing Python wrapper names are preserved for package parts and compatibility;
+their SQL calls use the renamed functions. The reference below describes those
+parts and their behavior as well as the public writers.
+
+`derive` requires at least one complete group: `summary` with `kind`, `terms`
+with `numbers` (empty arrays are valid), or `vector` with `embedder` and `part`.
+It validates group completeness before writing; each writer keeps its source-hash
+guard and dependent work routing. All supplied groups run in the same caller
+transaction. A stale, missing, retired or historical source stores nothing.
+
+`sweep` takes `retired_after` as a JSON object mapping purge-enabled type slugs
+to nonnegative interval strings, for example `{"cache": "30 days"}`. Types have
+no stored retention duration; the caller owns this policy. An omitted or empty
+map collects no retired records. `older_than` is the minimum unused-blob age;
+`n` bounds expired taggings, blobs, and selected retired things **per type**.
+The single returned row is `blob_paths text[], blobs bigint, tags bigint,
+records bigint`: paths of removed external blobs, the total removed blobs
+(including inline ones), expired taggings removed, and all purged record rows
+(including pieces and versions). Taggings removed as purge dependents do not
+increase the expiry count. Purging runs before blob collection, so newly unused
+old blobs can be collected in the same call. Python returns a frozen `Sweep`.
+Delete external paths **only after commit**; a rollback restores their blob rows.
+All phases roll back together when a policy, dependency or writer rejects work.
+
+`anchor` uses one JSON `place` object because the three sorts have disjoint fields;
+this keeps calls short and prevents unused positional arguments. It requires
+exactly the listed keys, integers for ids/endpoints, and text for other fields:
+
+| target_type | place |
+| --- | --- |
+| `text` | `{"record": 1, "piece": 2, "char_start": 0, "char_end": 5}` |
+| `code` | `{"repo": "project", "symbol_path": "module.symbol", "line_start": 1, "line_end": 2}` |
+| `part` | `{"record": 1, "part_kind": "section", "selector": "intro"}` |
+
+Text ranges are zero-based and end-exclusive; code lines start at one and
+include both ends. The existing creators retain range and observation checks.
+`name` keeps the former SQL argument order: pass NULL for `record` when removing
+an alias; the Python wrapper supplies it when omitted.
+
 ## Writing records
 
 `mcp_dispatch_pg.record` provides `put`, `edit`, `patch`, `move`, `retire`,
@@ -93,22 +176,22 @@ serializer, keeping the Python and SQL hashes consistent.
 SQL signatures (`?` means SQL NULL default, `[]` an empty-array default):
 
 ```text
-core.record_hash(type text, title text, text text, data jsonb, blob bytea) -> bytea
+core._record_hash(type text, title text, text text, data jsonb, blob bytea) -> bytea
 core.put(type text, actor text, title text=?, text text=?, data jsonb=?,
          blob bytea=?, root bigint=?, parent bigint=?, pos double precision=?,
          owner text=?, tokens integer=?, note jsonb=?) -> bigint
 core.edit(id bigint, actor text, title text=?, text text=?, data jsonb=?,
           merge jsonb=?, blob bytea=?, type text=?, clear text[]=[],
           expect text=?, tokens integer=?, note jsonb=?) -> boolean
-core.patch(id bigint, actor text, path text[], value jsonb=?, expect text=?,
+core._patch(id bigint, actor text, path text[], value jsonb=?, expect text=?,
            note jsonb=?) -> boolean
-core.move(id bigint, actor text, root bigint=?, parent bigint=?,
+core._move(id bigint, actor text, root bigint=?, parent bigint=?,
           pos double precision=?, owner text=?, clear text[]=[], note jsonb=?) -> boolean
 core.retire(ids bigint[], actor text, note jsonb=?, below boolean=false) -> bigint[]
 core.restore(ids bigint[], actor text, note jsonb=?) -> bigint[]
-core.replace(olds bigint[], news bigint[], actor text, note jsonb=?) -> void
-core.commit(record bigint, holder text, actor text, media text=?, note jsonb=?) -> boolean
-core.blank(ids bigint[], actor text, note jsonb=?) -> bigint[]
+core._replace(olds bigint[], news bigint[], actor text, note jsonb=?) -> void
+core._commit(record bigint, holder text, actor text, media text=?, note jsonb=?) -> boolean
+core._blank(ids bigint[], actor text, note jsonb=?) -> bigint[]
 ```
 
 `record_hash` is immutable. The nine writers and their implementation helpers
@@ -309,11 +392,11 @@ including when its bytes happen to hold JSON. Put the bytes through `blob_put`
 first; `file_set` accepts that existing key or NULL to remove the content.
 
 ```text
-core.file_set(name text, actor text, blob bytea, expect bytea=NULL,
+core._file_set(name text, actor text, blob bytea, expect bytea=NULL,
               unchecked boolean=false, root bigint=NULL, type text='file') -> bigint
-core.file_id(name text) -> bigint
-core.file_versions(name text) -> table(blob bytea, at timestamptz, by text)
-core.file_names(prefix text='') -> setof text
+core._file_id(name text) -> bigint
+core._file_versions(name text) -> table(blob bytea, at timestamptz, by text)
+core._file_names(prefix text='') -> setof text
 ```
 
 A name is any nonempty text, compared by bytes; the package assigns no path or
@@ -361,7 +444,7 @@ before its write; a conflict rolls the whole statement back. For example, with
 ```python
 with connection.transaction():
     ids = connection.execute(
-        """SELECT core.file_set(c.name, %s, c.blob, c.expect)
+        """SELECT core._file_set(c.name, %s, c.blob, c.expect)
         FROM ROWS FROM (pg_catalog.unnest(%s::text[]),
                         pg_catalog.unnest(%s::bytea[]),
                         pg_catalog.unnest(%s::bytea[]))
@@ -400,24 +483,24 @@ must name registered actors even for no-ops; blob functions and the expiry sweep
 have no actor argument. The same JSON/SQL NULL convention as record writers applies.
 
 ```text
-core.blob_put(bytes bytea, media text) -> bytea
-core.blob_put_path(hash bytea, path text, size bigint, media text) -> bytea
-core.blob_sweep(older_than interval, n integer=1000) -> table(hash bytea, path text)
-core.link_put(src bigint, type text, actor text, dst bigint=?, dst_name text=?,
-              note jsonb=?, pin boolean=false) -> bigint
-core.link_note(id bigint, actor text, note jsonb=?, merge jsonb=?) -> boolean
-core.link_remove(ids bigint[], actor text, note jsonb=?) -> bigint[]
-core.alias_put(scheme text, value text, record bigint, actor text,
-               move boolean=false) -> boolean
-core.alias_remove(scheme text, value text, actor text) -> boolean
-core.tag_namespace(name text, actor text, single boolean=false) -> bigint
-core.tag_id(name text, actor text) -> bigint
+core._blob_put(bytes bytea, media text) -> bytea
+core._blob_put_path(hash bytea, path text, size bigint, media text) -> bytea
+core._blob_sweep(older_than interval, n integer=1000) -> table(hash bytea, path text)
+core.link(src bigint, type text, actor text, dst bigint=?, dst_name text=?,
+              note jsonb=?, pin boolean=false, remove boolean=false) -> bigint
+core._link_note(id bigint, actor text, note jsonb=?, merge jsonb=?) -> boolean
+core._link_remove(ids bigint[], actor text, note jsonb=?) -> bigint[]
+core.name(scheme text, value text, record bigint, actor text,
+               move boolean=false, remove boolean=false) -> boolean
+core._alias_remove(scheme text, value text, actor text) -> boolean
+core._tag_namespace(name text, actor text, single boolean=false) -> bigint
+core._tag_id(name text, actor text) -> bigint
 core.tag(records bigint[], tag bigint, actor text, expires_at timestamptz=?,
-         note jsonb=?) -> bigint[]
-core.untag(records bigint[], tag bigint, actor text, note jsonb=?) -> bigint[]
-core.tag_sweep(n integer=1000) -> bigint
+         note jsonb=?, remove boolean=false) -> bigint[]
+core._untag(records bigint[], tag bigint, actor text, note jsonb=?) -> bigint[]
+core._tag_sweep(n integer=1000) -> bigint
 core.purge(ids bigint[], actor text) -> bigint[]
-core.purge_retired(type text, before timestamptz, actor text, n integer=1000) -> bigint
+core._purge_retired(type text, before timestamptz, actor text, n integer=1000) -> bigint
 ```
 
 Blob bytes are nonnull, including empty bytes, and keyed by their SHA-256. A new
@@ -557,9 +640,9 @@ connection first and the other Python arguments by keyword. A vector is a
 sequence of floats; no vector adapter dependency is needed.
 
 ```text
-core.summary_put(record bigint, kind text, text text, of_hash bytea, actor text) -> boolean
-core.keyword_put(record bigint, terms text[], numbers numeric[], of_hash bytea) -> boolean
-core.embedding_put(record bigint, embedder text, part text, vector public.vector, of_hash bytea) -> boolean
+core._summary_put(record bigint, kind text, text text, of_hash bytea, actor text) -> boolean
+core._keyword_put(record bigint, terms text[], numbers numeric[], of_hash bytea) -> boolean
+core._embedding_put(record bigint, embedder text, part text, vector public.vector, of_hash bytea) -> boolean
 ```
 
 Each locks the source record `FOR SHARE` (an edit waits; two derived writers do not), checks that it is live, not a version,
@@ -596,9 +679,9 @@ a derived write does not finish the worker's own claim; call `work_done` separat
 ## State and attention
 
 ```text
-core.state_put(key text, value jsonb, record bigint=NULL) -> boolean
-core.state_remove(key text, record bigint=NULL) -> boolean
-core.attend(records bigint[], what text) -> void
+core._state_put(key text, value jsonb, record bigint=NULL) -> boolean
+core._state_remove(key text, record bigint=NULL) -> boolean
+core._attend(records bigint[], what text) -> void
 ```
 
 The wrappers live in `mcp_dispatch_pg.state` and `mcp_dispatch_pg.attention`.
@@ -622,8 +705,8 @@ caller holding other locks can still introduce a cycle.
 ## Sibling positions
 
 ```text
-core.pos_after(root bigint, parent bigint, after bigint) -> double precision
-core.pos_last(root bigint, parent bigint) -> double precision
+core._pos_after(root bigint, parent bigint, after bigint) -> double precision
+core._pos_last(root bigint, parent bigint) -> double precision
 ```
 
 Use `mcp_dispatch_pg.position` in a **READ COMMITTED** transaction. Pass the result
@@ -658,15 +741,15 @@ are retained so retirement cannot overtake a placement.
 ## Anchors and replacement reads
 
 ```text
-core.anchor_text(record bigint, piece bigint, char_start integer, char_end integer,
+core._anchor_text(record bigint, piece bigint, char_start integer, char_end integer,
                  quote text, fingerprint text, note text=NULL) -> bigint
-core.anchor_code(repo text, symbol_path text, line_start integer, line_end integer,
+core._anchor_code(repo text, symbol_path text, line_start integer, line_end integer,
                  quote text, fingerprint text, note text=NULL) -> bigint
-core.anchor_part(record bigint, part_kind text, selector text, quote text,
+core._anchor_part(record bigint, part_kind text, selector text, quote text,
                  fingerprint text, note text=NULL) -> bigint
-core.anchor_resolve(id bigint, resolved jsonb) -> boolean
-core.anchor_remove(ids bigint[]) -> bigint[]
-core.successor(id bigint) -> bigint
+core._anchor_resolve(id bigint, resolved jsonb) -> boolean
+core._anchor_remove(ids bigint[]) -> bigint[]
+core._successor(id bigint) -> bigint
 ```
 
 The anchor wrappers are in `mcp_dispatch_pg.anchor`; `successor` is in
@@ -700,9 +783,9 @@ successor, versions and missing ids (SQL NULL remains NULL).
 `mcp_dispatch_pg.group` provides connection-first, keyword-only wrappers:
 
 ```text
-core.group_grant("group" bigint, actor text, grantee text, mode text, expect text=NULL) -> boolean
-core.groups_of(actor text) -> bigint[]
-core.readable(ids bigint[], viewer text, groups bigint[]) -> bigint[]
+core.grant("group" bigint, actor text, grantee text, mode text, expect text=NULL) -> boolean
+core._groups_of(actor text) -> bigint[]
+core._readable_groups(ids bigint[], viewer text, groups bigint[]) -> bigint[]
 ```
 
 Register a `group` record type and a stored, directed `in-group` link type first.
@@ -747,17 +830,17 @@ floats, as for `embedding_put`. `embedding_index` returns a qualified index name
 Both wrappers take a connection first and keyword-only arguments.
 
 ```text
-core.nearest(q public.vector, embedder text, types text[], n integer,
+core._nearest(q public.vector, embedder text, types text[], n integer,
              tags bigint[]=NULL, among bigint[]=NULL, viewer text=NULL,
              groups bigint[]=NULL, part text=NULL, cap integer=10000)
     -> setof core.nearest_result(record bigint, root bigint, type text,
                                  part text, distance double precision)
-core.embedding_index(type text, embedder text) -> text
+core.index(type text, embedder text) -> text
 ```
 
 The named composite return type preserves `part` as both a named input argument
 and a result column. PostgreSQL does not permit that duplicate name with
-`RETURNS TABLE`. Use `SELECT * FROM core.nearest(...)` as for any table result.
+`RETURNS TABLE`. Use `SELECT * FROM core._nearest(...)` as for any table result.
 
 Nearest requires **pgvector 0.8.0 or newer**, which introduced iterative index
 scans; older versions receive an upgrade instruction on every nearest call.
@@ -822,7 +905,8 @@ is later promoted, build its dedicated partition's vector index after promotion.
 ## Reading
 
 A host reads and writes content through methods only: host code writes no SQL
-against the tables of `core`. The SQL and Python verbs have the same names.
+against the tables of `core`. The public SQL and Python verbs have the same names; compatibility wrappers
+keep their Python names while calling private readers.
 `mcp_dispatch_pg.read` supplies thin, typed wrappers for the batch reads below;
 `links_of` stays in `mcp_dispatch_pg.link`. Pass the connection first and every
 other Python argument by keyword. Wrappers send one statement for the entire
@@ -846,30 +930,30 @@ Types must be registered; unknown types are refused.
 ```text
 core.get(ids bigint[], viewer text=NULL, groups bigint[]=NULL, follow boolean=true)
     -> table(asked bigint, record core.record)
-core.resolve(handles text[], viewer text=NULL, groups bigint[]=NULL)
+core._resolve(handles text[], viewer text=NULL, groups bigint[]=NULL)
     -> table(handle text, record bigint)
-core.tags_of(ids bigint[], namespaces text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
+core._tags_of(ids bigint[], namespaces text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
     -> table(record bigint, namespace text, tag bigint, value text, expires_at timestamptz)
-core.walk(ids bigint[], types text[], depth integer, incoming boolean=false,
+core._walk(ids bigint[], types text[], depth integer, incoming boolean=false,
           viewer text=NULL, groups bigint[]=NULL, cap integer=10000)
     -> setof core.walk_result(record bigint, depth integer, via bigint, source bigint)
-core.body(roots bigint[], types text[]=NULL, viewer text=NULL, groups bigint[]=NULL,
+core._body(roots bigint[], types text[]=NULL, viewer text=NULL, groups bigint[]=NULL,
           retired boolean=false) -> table(root bigint, depth integer, record core.record)
 core.find(types text[], tags bigint[]=NULL, none_of bigint[]=NULL, parent bigint=NULL,
           owner text=NULL, data jsonb=NULL, since timestamptz=NULL, until timestamptz=NULL,
           retired boolean=false, "order" text='created', n integer=50, skip integer=0,
           viewer text=NULL, groups bigint[]=NULL) -> setof core.record
-core.count(types text[], tags bigint[]=NULL, none_of bigint[]=NULL, parent bigint=NULL,
+core._count(types text[], tags bigint[]=NULL, none_of bigint[]=NULL, parent bigint=NULL,
            owner text=NULL, data jsonb=NULL, since timestamptz=NULL, until timestamptz=NULL,
            retired boolean=false, viewer text=NULL, groups bigint[]=NULL) -> bigint
-core.search(q text, types text[], n integer=20, tags bigint[]=NULL, among bigint[]=NULL,
+core._search(q text, types text[], n integer=20, tags bigint[]=NULL, among bigint[]=NULL,
             viewer text=NULL, groups bigint[]=NULL, mode text='web')
     -> table(record bigint, root bigint, type text, rank real, headline text)
 core.history(ids bigint[], viewer text=NULL, groups bigint[]=NULL, n integer=100,
              before bigint=NULL) -> setof core.event
-core.versions(ids bigint[], viewer text=NULL, groups bigint[]=NULL)
+core._versions(ids bigint[], viewer text=NULL, groups bigint[]=NULL)
     -> table(asked bigint, record core.record)
-core.state_of(records bigint[], keys text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
+core._state_of(records bigint[], keys text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
     -> setof core.state
 ```
 
@@ -937,7 +1021,7 @@ supplied, and a readable thing. Expired unswept tags still count. Results sort b
 `ts_rank_cd` descending then record id, with `n` from 1–1000. English `ts_headline`
 uses title plus text and runs only for returned rows; it returns PostgreSQL's
 highlight markup, which hosts must escape or sanitize for their display.
-A host fuses word-search results with `core.nearest` itself.
+The application layer owns fusion of word-search and vector results.
 
 `history` reads events of the exact asked ids, including retired records, newest
 id first. `n` is 1–1000 for the whole batch; `before` is an exclusive event id for
@@ -950,7 +1034,7 @@ and historical ids. It filters keys exactly, deduplicates ids, and sorts global
 rows first, then record id and key.
 
 ```text
-core.links_of(records bigint[], viewer text=NULL, groups bigint[]=NULL,
+core.links(records bigint[], viewer text=NULL, groups bigint[]=NULL,
               types text[]=NULL, incoming boolean=false)
     -> table(record bigint, id bigint, type text, other bigint, other_name text, title text,
              note jsonb, created_at timestamptz, created_by text)

@@ -101,9 +101,7 @@ def test_a_grant_actor_must_be_registered(grouped):
 def test_a_grant_refuses_an_unknown_mode(grouped):
     id = new(grouped, type="group")
     with pytest.raises(psycopg.Error, match="Choose read"), grouped.transaction():
-        grouped.execute(
-            "SELECT core.group_grant(%s, 'writer', 'editor', 'write')", (id,)
-        )
+        grouped.execute("SELECT core.grant(%s, 'writer', 'editor', 'write')", (id,))
 
 
 @pytest.mark.parametrize(

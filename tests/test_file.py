@@ -252,9 +252,9 @@ def test_versions_of_a_missing_name_are_empty(files):
 
 def test_null_reader_arguments_return_missing_results(files):
     write(files, blob=key(files))
-    assert files.execute("SELECT core.file_id(NULL)").fetchone() == (None,)
-    assert files.execute("SELECT * FROM core.file_versions(NULL)").fetchall() == []
-    assert files.execute("SELECT core.file_names(NULL)").fetchall() == []
+    assert files.execute("SELECT core._file_id(NULL)").fetchone() == (None,)
+    assert files.execute("SELECT * FROM core._file_versions(NULL)").fetchall() == []
+    assert files.execute("SELECT core._file_names(NULL)").fetchall() == []
 
 
 def test_the_first_state_uses_creation_time_and_actor(files):
@@ -272,7 +272,7 @@ def test_three_changes_in_one_statement_share_a_time_and_break_ties_by_row(files
     a, b, c = key(files), key(files, b"B"), key(files, b"C")
     # WITH ORDINALITY and ORDER BY also define the order of writes to one name.
     ids = files.execute(
-        """SELECT core.file_set('design/part', 'writer', u.blob, u.expect)
+        """SELECT core._file_set('design/part', 'writer', u.blob, u.expect)
         FROM ROWS FROM (pg_catalog.unnest(%s::bytea[]), pg_catalog.unnest(%s::bytea[]))
         WITH ORDINALITY AS u(blob, expect, ord)
         ORDER BY u.ord""",
@@ -291,7 +291,7 @@ def test_a_conflict_in_the_third_array_change_rolls_back_the_whole_savepoint(fil
     with files.transaction():
         with pytest.raises(psycopg.Error) as raised, files.transaction():
             files.execute(
-                """SELECT core.file_set(u.name, 'editor', %s, NULL)
+                """SELECT core._file_set(u.name, 'editor', %s, NULL)
                 FROM pg_catalog.unnest(%s::text[]) WITH ORDINALITY AS u(name, ord)
                 ORDER BY u.ord""",
                 (b, ["first", "second", "third"]),
@@ -518,7 +518,7 @@ def test_prefix_ranges_handle_unicode_boundaries(files, prefix):
 def test_a_prefix_listing_plan_reads_a_range_of_the_alias_primary_key(files):
     blob = key(files)
     files.execute(
-        """SELECT core.file_set('item/' || i::text, 'writer', %s)
+        """SELECT core._file_set('item/' || i::text, 'writer', %s)
         FROM pg_catalog.generate_series(1, 2000) AS g(i)""",
         (blob,),
     ).fetchall()
@@ -529,7 +529,7 @@ def test_a_prefix_listing_plan_reads_a_range_of_the_alias_primary_key(files):
     # SET search_path prevents SQL-function inlining. Explain the actual stored
     # statement so the alias access is visible, without disabling sequential scans.
     source = files.execute(
-        "SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = 'core.file_names(text)'::pg_catalog.regprocedure"
+        "SELECT prosrc FROM pg_catalog.pg_proc WHERE oid = 'core._file_names(text)'::pg_catalog.regprocedure"
     ).fetchone()[0]
     files.execute(sql.SQL("PREPARE listing(text) AS ") + sql.SQL(source))
     plan = files.execute("EXPLAIN (FORMAT JSON) EXECUTE listing('needle/')").fetchone()[
@@ -564,10 +564,10 @@ def test_file_writes_refuse_repeatable_read_snapshots(files):
 
 def test_file_functions_are_invokers_with_the_declared_volatility_and_safe_path(files):
     functions = {
-        "file_set": "v",
-        "file_id": "s",
-        "file_versions": "s",
-        "file_names": "s",
+        "_file_set": "v",
+        "_file_id": "s",
+        "_file_versions": "s",
+        "_file_names": "s",
         "_file_prefix_end": "i",
     }
     definitions = files.execute(

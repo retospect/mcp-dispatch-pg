@@ -145,7 +145,7 @@ def resolve(
 ) -> list[Resolved]:
     """Resolve ids, type-code ids and aliases in handle input order."""
     rows = connection.execute(
-        "SELECT handle, record FROM core.resolve(%s::text[], %s, %s::bigint[])",
+        "SELECT handle, record FROM core._resolve(%s::text[], %s, %s::bigint[])",
         (list(handles), viewer, _array(groups)),
     ).fetchall()
     return [Resolved(*row) for row in rows]
@@ -161,7 +161,7 @@ def tags_of(
 ) -> list[Tag]:
     """Read unexpired direct tags in record, namespace, value order."""
     rows = connection.execute(
-        "SELECT record, namespace, tag, value, expires_at FROM core.tags_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
+        "SELECT record, namespace, tag, value, expires_at FROM core._tags_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
         (list(ids), _array(namespaces), viewer, _array(groups)),
     ).fetchall()
     return [Tag(*row) for row in rows]
@@ -180,7 +180,7 @@ def walk(
 ) -> list[Walk]:
     """Walk links breadth first, once per readable record at its least depth."""
     rows = connection.execute(
-        "SELECT record, depth, via, source FROM core.walk(%s::bigint[], %s::text[], %s, %s, %s, %s::bigint[], %s)",
+        "SELECT record, depth, via, source FROM core._walk(%s::bigint[], %s::text[], %s, %s, %s, %s::bigint[], %s)",
         (list(ids), list(types), depth, incoming, viewer, _array(groups), cap),
     ).fetchall()
     return [Walk(*row) for row in rows]
@@ -197,7 +197,7 @@ def body(
 ) -> list[Body]:
     """Read document rows depth first, ordering siblings by position then id."""
     rows = connection.execute(
-        "SELECT h.root, h.depth, (h.record).* FROM core.body(%s::bigint[], %s::text[], %s, %s::bigint[], %s) AS h",
+        "SELECT h.root, h.depth, (h.record).* FROM core._body(%s::bigint[], %s::text[], %s, %s::bigint[], %s) AS h",
         (list(roots), _array(types), viewer, _array(groups), retired),
     ).fetchall()
     return [Body(row[0], row[1], Record(*row[2:])) for row in rows]
@@ -263,7 +263,7 @@ def count(
     return int(
         _call(
             connection,
-            "SELECT core.count(%s::text[], %s::bigint[], %s::bigint[], %s, %s, %s, %s, %s, %s, %s, %s::bigint[])",
+            "SELECT core._count(%s::text[], %s::bigint[], %s::bigint[], %s, %s, %s, %s, %s, %s, %s, %s::bigint[])",
             (
                 list(types),
                 _array(tags),
@@ -295,7 +295,7 @@ def search(
 ) -> list[Search]:
     """Search English words, phrases and exclusions; fuse vector hits in the host."""
     rows = connection.execute(
-        "SELECT record, root, type, rank, headline FROM core.search(%s, %s::text[], %s, %s::bigint[], %s::bigint[], %s, %s::bigint[], %s)",
+        "SELECT record, root, type, rank, headline FROM core._search(%s, %s::text[], %s, %s::bigint[], %s::bigint[], %s, %s::bigint[], %s)",
         (q, list(types), n, _array(tags), _array(among), viewer, _array(groups), mode),
     ).fetchall()
     return [Search(*row) for row in rows]
@@ -327,7 +327,7 @@ def versions(
 ) -> list[AskedRecord]:
     """Read version rows newest first for each asked id in input order."""
     rows = connection.execute(
-        "SELECT h.asked, (h.record).* FROM core.versions(%s::bigint[], %s, %s::bigint[]) AS h",
+        "SELECT h.asked, (h.record).* FROM core._versions(%s::bigint[], %s, %s::bigint[]) AS h",
         (list(ids), viewer, _array(groups)),
     ).fetchall()
     return [AskedRecord(row[0], Record(*row[1:])) for row in rows]
@@ -343,7 +343,7 @@ def state_of(
 ) -> list[State]:
     """Read state rows; a None record asks for unrestricted global state."""
     rows = connection.execute(
-        "SELECT record, key, value, updated_at FROM core.state_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
+        "SELECT record, key, value, updated_at FROM core._state_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
         (list(records), _array(keys), viewer, _array(groups)),
     ).fetchall()
     return [State(*row) for row in rows]

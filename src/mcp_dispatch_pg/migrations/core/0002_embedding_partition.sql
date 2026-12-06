@@ -1,6 +1,6 @@
 -- Promote a type from the shared partition, preserving rows and ordinary indexes.
 -- The parent lock prevents concurrent inserts between moving rows and attachment.
-CREATE FUNCTION core.embedding_partition(type_slug text) RETURNS text
+CREATE FUNCTION core._embedding_partition(type_slug text) RETURNS text
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE
     partition_name text := 'embedding_' || type_slug;

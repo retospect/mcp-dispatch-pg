@@ -7,7 +7,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.anchor_text(record bigint, piece bigint, char_start integer, char_end integer,
+CREATE FUNCTION core._anchor_text(record bigint, piece bigint, char_start integer, char_end integer,
     quote text, fingerprint text, note text DEFAULT NULL) RETURNS bigint
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE result bigint;
@@ -24,7 +24,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.anchor_code(repo text, symbol_path text, line_start integer, line_end integer,
+CREATE FUNCTION core._anchor_code(repo text, symbol_path text, line_start integer, line_end integer,
     quote text, fingerprint text, note text DEFAULT NULL) RETURNS bigint
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE result bigint;
@@ -41,7 +41,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.anchor_part(record bigint, part_kind text, selector text, quote text,
+CREATE FUNCTION core._anchor_part(record bigint, part_kind text, selector text, quote text,
     fingerprint text, note text DEFAULT NULL) RETURNS bigint
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE result bigint;
@@ -58,7 +58,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.anchor_resolve(id bigint, resolved jsonb) RETURNS boolean
+CREATE FUNCTION core._anchor_resolve(id bigint, resolved jsonb) RETURNS boolean
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $2 IS NULL OR pg_catalog.jsonb_typeof($2) <> 'object' OR NOT ($2 ? 'state') THEN
@@ -72,7 +72,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.anchor_remove(ids bigint[]) RETURNS bigint[]
+CREATE FUNCTION core._anchor_remove(ids bigint[]) RETURNS bigint[]
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE result bigint[];
 BEGIN
@@ -87,7 +87,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.successor(id bigint) RETURNS bigint
+CREATE FUNCTION core._successor(id bigint) RETURNS bigint
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     SELECT COALESCE((SELECT r.replaced_by FROM core.record AS r WHERE r.id = $1 AND NOT r.version), $1);
 $$;

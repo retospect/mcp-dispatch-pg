@@ -73,10 +73,10 @@ def test_reset_clears_module_schemas_partitions_and_identity_sequences(
     runner = Runner([Module("sample-mod", tmp_path)])
     runner.migrate(address_of(content))
     id = new(content)
-    content.execute("SELECT core.embedding_partition('note')")
+    content.execute("SELECT core._embedding_partition('note')")
     content.execute("INSERT INTO core.embedder (name, dim) VALUES ('small', 3)")
     content.execute(
-        "SELECT core.embedding_put(id, 'small', 'body', '[1,0,0]'::public.vector, hash) FROM core.record WHERE id = %s",
+        "SELECT core._embedding_put(id, 'small', 'body', '[1,0,0]'::public.vector, hash) FROM core.record WHERE id = %s",
         (id,),
     )
     content.execute("INSERT INTO sample_mod.item (record) VALUES (%s)", (id,))

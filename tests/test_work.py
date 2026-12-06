@@ -58,7 +58,7 @@ def test_a_claim_with_a_null_holder_is_refused_and_stamps_nothing(connection):
         psycopg.errors.RaiseException, match="nonempty host, process and boot"
     ):
         connection.execute(
-            "SELECT * FROM core.work_claim('vector', NULL, 1, '5 minutes')"
+            "SELECT * FROM core.work_take('vector', NULL, 1, '5 minutes')"
         )
     assert snapshot(connection) == before
     assert connection.execute("SELECT * FROM core.holder_seen").fetchall() == []
@@ -77,7 +77,7 @@ def test_a_claim_with_a_holder_missing_a_field_is_refused_and_stamps_nothing(
         psycopg.errors.RaiseException, match="nonempty host, process and boot"
     ):
         connection.execute(
-            "SELECT * FROM core.work_claim('vector', ROW(%s, %s, %s)::core.holder, 1, '5 minutes')",
+            "SELECT * FROM core.work_take('vector', ROW(%s, %s, %s)::core.holder, 1, '5 minutes')",
             holder,
         )
     assert snapshot(connection) == before
@@ -295,7 +295,7 @@ def test_put_uses_the_earlier_due_time_and_defaults_to_statement_time(connection
     assert connection.execute("SELECT due_at FROM core.work").fetchone() == (PAST,)
     assert (
         connection.execute(
-            "SELECT core.work_put(2, 'vector'), pg_catalog.statement_timestamp()"
+            "SELECT core._work_put(2, 'vector'), pg_catalog.statement_timestamp()"
         ).fetchone()[1]
         == connection.execute(
             "SELECT due_at FROM core.work WHERE record = 2"
@@ -347,8 +347,8 @@ def test_queue_functions_are_invokers_and_only_lease_dead_is_stable(connection):
         """SELECT p.proname, p.prosecdef, p.provolatile
            FROM pg_catalog.pg_proc AS p
            JOIN pg_catalog.pg_namespace AS n ON n.oid = p.pronamespace
-           WHERE n.nspname = 'core' AND (p.proname LIKE 'work_%'
-                 OR p.proname IN ('holder_beat', 'lease_dead'))"""
+           WHERE n.nspname = 'core' AND p.proname IN ('_work_put', 'work_take', '_work_renew', 'work_done',
+                 '_work_fail', 'holder_beat', 'lease_dead')"""
     ).fetchall()
     assert len(rows) == 7
     for name, security_definer, volatility in rows:

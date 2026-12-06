@@ -8,7 +8,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.tag_namespace(name text, actor text, single boolean DEFAULT false)
+CREATE FUNCTION core._tag_namespace(name text, actor text, single boolean DEFAULT false)
 RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint; closed boolean;
 BEGIN
@@ -20,7 +20,7 @@ BEGIN
     SELECT a.record INTO subject FROM core.alias AS a WHERE a.scheme = 'tag' AND a.value = $1 || ':';
     IF NOT FOUND THEN
         subject := core.put('tag', $2, title => $1, data => pg_catalog.jsonb_build_object('single', $3));
-        PERFORM core.alias_put('tag', $1 || ':', subject, $2);
+        PERFORM core.name('tag', $1 || ':', subject, $2);
         RETURN subject;
     END IF;
     SELECT COALESCE(r.data -> 'single' = 'true'::jsonb, false) INTO closed
@@ -32,14 +32,14 @@ BEGIN
             GROUP BY t.record HAVING pg_catalog.count(*) > 1) THEN
             RAISE EXCEPTION 'Remove competing tags before closing this namespace';
         END IF;
-        PERFORM core.patch(subject, $2, ARRAY['single'], pg_catalog.to_jsonb($3));
+        PERFORM core._patch(subject, $2, ARRAY['single'], pg_catalog.to_jsonb($3));
         UPDATE core.tagging AS t SET single = $3 WHERE t.namespace = $1;
     END IF;
     RETURN subject;
 END;
 $$;
 
-CREATE FUNCTION core.tag_id(name text, actor text) RETURNS bigint
+CREATE FUNCTION core._tag_id(name text, actor text) RETURNS bigint
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE namespace_name text; tag_title text; namespace_id bigint; subject bigint; colon integer;
 BEGIN
@@ -53,7 +53,7 @@ BEGIN
         END IF;
         PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('core.tag.namespace:' || namespace_name, 0));
         SELECT a.record INTO namespace_id FROM core.alias AS a WHERE a.scheme = 'tag' AND a.value = namespace_name || ':';
-        IF NOT FOUND THEN namespace_id := core.tag_namespace(namespace_name, $2); END IF;
+        IF NOT FOUND THEN namespace_id := core._tag_namespace(namespace_name, $2); END IF;
         PERFORM r.id FROM core.record AS r WHERE r.id = namespace_id AND r.type = 'tag'
             AND r.root IS NULL AND r.parent IS NULL AND NOT r.version AND r.retired_at IS NULL
             AND r.title = namespace_name FOR SHARE;
@@ -70,7 +70,7 @@ BEGIN
         RETURN subject;
     END IF;
     subject := core.put('tag', $2, title => tag_title, parent => namespace_id);
-    PERFORM core.alias_put('tag', $1, subject, $2);
+    PERFORM core.name('tag', $1, subject, $2);
     RETURN subject;
 END;
 $$;
@@ -102,10 +102,12 @@ END;
 $$;
 
 CREATE FUNCTION core.tag(records bigint[], tag bigint, actor text,
-    expires_at timestamptz DEFAULT NULL, note jsonb DEFAULT NULL)
+    expires_at timestamptz DEFAULT NULL, note jsonb DEFAULT NULL, remove boolean DEFAULT false)
 RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE info record; subject bigint; result bigint[] := '{}';
 BEGIN
+    IF $6 IS NULL THEN RAISE EXCEPTION 'Pass a nonnull remove flag'; END IF;
+    IF $6 THEN RETURN core._untag($1, $2, $3, $5); END IF;
     PERFORM core._record_actor($3); PERFORM core._record_ids($1);
     SELECT i.* INTO info FROM core._tag_info($2) AS i;
     PERFORM r.id FROM core.record AS r WHERE r.id = ANY($1) ORDER BY r.id FOR UPDATE;
@@ -134,7 +136,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.untag(records bigint[], tag bigint, actor text, note jsonb DEFAULT NULL)
+CREATE FUNCTION core._untag(records bigint[], tag bigint, actor text, note jsonb DEFAULT NULL)
 RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint; result bigint[] := '{}';
 BEGIN
@@ -160,7 +162,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.tag_sweep(n integer DEFAULT 1000) RETURNS bigint
+CREATE FUNCTION core._tag_sweep(n integer DEFAULT 1000) RETURNS bigint
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE removed bigint;
 BEGIN

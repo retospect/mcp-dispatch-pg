@@ -231,4 +231,4 @@ def test_successor_returns_the_id_for_live_retired_version_and_missing_rows(cont
     retire(content, ids=[record], actor="writer")
     assert successor(content, id=record) == record
     assert successor(content, id=999999) == 999999
-    assert content.execute("SELECT core.successor(NULL)").fetchone() == (None,)
+    assert content.execute("SELECT core._successor(NULL)").fetchone() == (None,)

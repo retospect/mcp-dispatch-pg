@@ -23,7 +23,7 @@ def anchor_text(
     return int(
         _call(
             connection,
-            "SELECT core.anchor_text(%s, %s, %s, %s, %s, %s, %s)",
+            "SELECT core._anchor_text(%s, %s, %s, %s, %s, %s, %s)",
             (record, piece, char_start, char_end, quote, fingerprint, note),
         )
     )
@@ -44,7 +44,7 @@ def anchor_code(
     return int(
         _call(
             connection,
-            "SELECT core.anchor_code(%s, %s, %s, %s, %s, %s, %s)",
+            "SELECT core._anchor_code(%s, %s, %s, %s, %s, %s, %s)",
             (repo, symbol_path, line_start, line_end, quote, fingerprint, note),
         )
     )
@@ -64,7 +64,7 @@ def anchor_part(
     return int(
         _call(
             connection,
-            "SELECT core.anchor_part(%s, %s, %s, %s, %s, %s)",
+            "SELECT core._anchor_part(%s, %s, %s, %s, %s, %s)",
             (record, part_kind, selector, quote, fingerprint, note),
         )
     )
@@ -73,7 +73,7 @@ def anchor_part(
 def anchor_resolve(connection: Connection[Any], *, id: int, resolved: Data) -> bool:
     """Stamp a resolution object with a state member, preserving the observation."""
     return bool(
-        _call(connection, "SELECT core.anchor_resolve(%s, %s)", (id, _json(resolved)))
+        _call(connection, "SELECT core._anchor_resolve(%s, %s)", (id, _json(resolved)))
     )
 
 
@@ -81,5 +81,24 @@ def anchor_remove(connection: Connection[Any], *, ids: Sequence[int]) -> list[in
     """Remove existing anchors in first input order, deduplicating ids."""
     return cast(
         list[int],
-        _call(connection, "SELECT core.anchor_remove(%s::bigint[])", (list(ids),)),
+        _call(connection, "SELECT core._anchor_remove(%s::bigint[])", (list(ids),)),
+    )
+
+
+def anchor(
+    connection: Connection[Any],
+    *,
+    target_type: str,
+    place: Data,
+    quote: str,
+    fingerprint: str,
+    note: str | None = None,
+) -> int:
+    """Create a text, code or part observation from its exact place fields."""
+    return int(
+        _call(
+            connection,
+            "SELECT core.anchor(%s, %s, %s, %s, %s)",
+            (target_type, _json(place), quote, fingerprint, note),
+        )
     )

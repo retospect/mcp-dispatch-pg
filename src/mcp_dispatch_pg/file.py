@@ -23,7 +23,7 @@ def file_set(
     return int(
         _call(
             connection,
-            "SELECT core.file_set(%s, %s, %s, %s, %s, %s, %s)",
+            "SELECT core._file_set(%s, %s, %s, %s, %s, %s, %s)",
             (name, actor, blob, expect, unchecked, root, type),
             conflict_name=name,
         )
@@ -32,7 +32,7 @@ def file_set(
 
 def file_id(connection: Connection[Any], *, name: str) -> int | None:
     """Return the record for a name, including removed and retired files."""
-    return cast(int | None, _call(connection, "SELECT core.file_id(%s)", (name,)))
+    return cast(int | None, _call(connection, "SELECT core._file_id(%s)", (name,)))
 
 
 def file_versions(
@@ -42,7 +42,7 @@ def file_versions(
     return cast(
         list[tuple[bytes | None, datetime, str]],
         connection.execute(
-            "SELECT blob, at, by FROM core.file_versions(%s)", (name,)
+            "SELECT blob, at, by FROM core._file_versions(%s)", (name,)
         ).fetchall(),
     )
 
@@ -52,6 +52,6 @@ def file_names(connection: Connection[Any], *, prefix: str = "") -> list[str]:
     return [
         name
         for (name,) in connection.execute(
-            "SELECT core.file_names(%s)", (prefix,)
+            "SELECT core._file_names(%s)", (prefix,)
         ).fetchall()
     ]

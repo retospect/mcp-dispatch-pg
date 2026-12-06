@@ -1,4 +1,4 @@
-CREATE FUNCTION core.blob_put(bytes bytea, media text) RETURNS bytea
+CREATE FUNCTION core._blob_put(bytes bytea, media text) RETURNS bytea
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE key bytea;
 BEGIN
@@ -15,7 +15,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.blob_put_path(hash bytea, path text, size bigint, media text) RETURNS bytea
+CREATE FUNCTION core._blob_put_path(hash bytea, path text, size bigint, media text) RETURNS bytea
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF $1 IS NULL OR pg_catalog.octet_length($1) <> 32 THEN
@@ -32,7 +32,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.blob_sweep(older_than interval, n integer DEFAULT 1000)
+CREATE FUNCTION core._blob_sweep(older_than interval, n integer DEFAULT 1000)
 RETURNS TABLE (hash bytea, path text) LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE candidate core.blob%ROWTYPE;
 BEGIN

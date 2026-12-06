@@ -61,7 +61,7 @@ def test_new_bytes_require_nonempty_media(content, media):
 
 def test_null_blob_bytes_are_refused(content):
     with pytest.raises(psycopg.Error, match="nonnull"), content.transaction():
-        content.execute("SELECT core.blob_put(NULL, 'a/b')")
+        content.execute("SELECT core._blob_put(NULL, 'a/b')")
 
 
 def test_a_commit_writes_its_blob_through_the_shared_blob_writer(content):

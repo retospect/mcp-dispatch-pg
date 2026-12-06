@@ -25,7 +25,7 @@ def link_put(
     return int(
         _call(
             connection,
-            "SELECT core.link_put(%s, %s, %s, %s, %s, %s, %s)",
+            "SELECT core.link(%s, %s, %s, %s, %s, %s, %s)",
             (src, type, actor, dst, dst_name, _json(note), pin),
         )
     )
@@ -43,7 +43,7 @@ def link_note(
     return bool(
         _call(
             connection,
-            "SELECT core.link_note(%s, %s, %s, %s)",
+            "SELECT core._link_note(%s, %s, %s, %s)",
             (id, actor, _json(note), _json(merge)),
         )
     )
@@ -57,7 +57,7 @@ def link_remove(
         list[int],
         _call(
             connection,
-            "SELECT core.link_remove(%s::bigint[], %s, %s)",
+            "SELECT core._link_remove(%s::bigint[], %s, %s)",
             (list(ids), actor, _json(note)),
         ),
     )
@@ -89,7 +89,7 @@ def links_of(
 ) -> list[Link]:
     """Read outgoing/incoming hops using shared readability and successor rules."""
     rows = connection.execute(
-        "SELECT record, id, type, other, other_name, title, note, created_at, created_by FROM core.links_of(%s::bigint[], %s, %s::bigint[], %s::text[], %s)",
+        "SELECT record, id, type, other, other_name, title, note, created_at, created_by FROM core.links(%s::bigint[], %s, %s::bigint[], %s::text[], %s)",
         (
             list(records),
             viewer,
@@ -99,3 +99,46 @@ def links_of(
         ),
     ).fetchall()
     return [Link(*row) for row in rows]
+
+
+def link(
+    connection: Connection[Any],
+    *,
+    src: int,
+    type: str,
+    actor: str,
+    dst: int | None = None,
+    dst_name: str | None = None,
+    note: Data = None,
+    pin: bool = False,
+    remove: bool = False,
+) -> int | None:
+    """Put or remove a normalized link; absent removals return None."""
+    return cast(
+        int | None,
+        _call(
+            connection,
+            "SELECT core.link(%s, %s, %s, %s, %s, %s, %s, %s)",
+            (src, type, actor, dst, dst_name, _json(note), pin, remove),
+        ),
+    )
+
+
+def links(
+    connection: Connection[Any],
+    *,
+    records: Sequence[int],
+    viewer: str | None = None,
+    groups: Sequence[int] | None = None,
+    types: Sequence[str] | None = None,
+    incoming: bool = False,
+) -> list[Link]:
+    """Read a batch of permission-aware link hops."""
+    return links_of(
+        connection,
+        records=records,
+        viewer=viewer,
+        groups=groups,
+        types=types,
+        incoming=incoming,
+    )

@@ -40,7 +40,7 @@ LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     );
 $$;
 
-CREATE FUNCTION core.embedding_index(type text, embedder text) RETURNS text
+CREATE FUNCTION core.index(type text, embedder text) RETURNS text
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE partition_name text;
     index_name text;
@@ -93,7 +93,7 @@ $$;
 
 CREATE TYPE core.nearest_result AS (record bigint, root bigint, type text, part text, distance double precision);
 
-CREATE FUNCTION core.nearest(q public.vector, embedder text, types text[], n integer,
+CREATE FUNCTION core._nearest(q public.vector, embedder text, types text[], n integer,
     tags bigint[] DEFAULT NULL, among bigint[] DEFAULT NULL, viewer text DEFAULT NULL,
     groups bigint[] DEFAULT NULL, part text DEFAULT NULL, cap integer DEFAULT 10000)
 RETURNS SETOF core.nearest_result

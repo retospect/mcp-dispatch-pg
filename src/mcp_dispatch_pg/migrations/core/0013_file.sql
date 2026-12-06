@@ -1,4 +1,4 @@
-CREATE FUNCTION core.file_set(name text, actor text, blob bytea, expect bytea DEFAULT NULL,
+CREATE FUNCTION core._file_set(name text, actor text, blob bytea, expect bytea DEFAULT NULL,
     unchecked boolean DEFAULT false, root bigint DEFAULT NULL, type text DEFAULT 'file')
 RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint;
@@ -29,11 +29,11 @@ BEGIN
     END IF;
     IF subject IS NULL THEN
         subject := core.put($7, $2, title => $1, blob => $3, root => $6);
-        PERFORM core.alias_put('file', $1, subject, $2);
+        PERFORM core.name('file', $1, subject, $2);
         RETURN subject;
     END IF;
     IF old.root IS DISTINCT FROM $6 THEN
-        PERFORM core.move(subject, $2, root => $6,
+        PERFORM core._move(subject, $2, root => $6,
             clear => CASE WHEN $6 IS NULL THEN ARRAY['root', 'parent'] ELSE ARRAY['parent'] END);
     END IF;
     IF old.retired_at IS NOT NULL THEN
@@ -45,16 +45,16 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.file_id(name text) RETURNS bigint
+CREATE FUNCTION core._file_id(name text) RETURNS bigint
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     SELECT a.record FROM core.alias AS a WHERE a.scheme = 'file' AND a.value = $1;
 $$;
 
-CREATE FUNCTION core.file_versions(name text) RETURNS TABLE (blob bytea, at timestamptz, by text)
+CREATE FUNCTION core._file_versions(name text) RETURNS TABLE (blob bytea, at timestamptz, by text)
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     SELECT r.blob, COALESCE(r.edited_at, r.created_at), COALESCE(r.edited_by, r.created_by)
     FROM core.record AS r
-    WHERE r.id = core.file_id($1) OR (r.replaced_by = core.file_id($1) AND r.version)
+    WHERE r.id = core._file_id($1) OR (r.replaced_by = core._file_id($1) AND r.version)
     ORDER BY COALESCE(r.edited_at, r.created_at) DESC, r.version, r.id DESC;
 $$;
 
@@ -77,7 +77,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.file_names(prefix text DEFAULT '') RETURNS SETOF text
+CREATE FUNCTION core._file_names(prefix text DEFAULT '') RETURNS SETOF text
 LANGUAGE sql STABLE SECURITY INVOKER SET search_path = pg_catalog AS $$
     SELECT a.value FROM core.alias AS a JOIN core.record AS r ON r.id = a.record
     WHERE a.scheme = 'file' AND a.value >= $1 COLLATE "C"

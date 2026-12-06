@@ -51,7 +51,7 @@ def many(connection):
             "SELECT core.put('note', 'writer', title => i::text) FROM pg_catalog.generate_series(1, 300) AS s(i) ORDER BY i"
         ).fetchall()
     ]
-    connection.execute("""SELECT core.embedding_put(r.id, 'small', 'body',
+    connection.execute("""SELECT core._embedding_put(r.id, 'small', 'body',
         ('[1,' || (r.title::integer / 300.0)::text || ',0]')::public.vector, r.hash)
         FROM core.record AS r WHERE r.type = 'note' AND NOT r.version ORDER BY r.id""")
     return ids
@@ -153,7 +153,7 @@ def test_types_in_shared_and_dedicated_partitions_merge_by_distance(vectors, ind
     b = vector(vectors, [1, 0.3, 0], type="cache")
     c = vector(vectors, [1, 0.2, 0], type="cache")
     vector(vectors, [1, 0.4, 0])
-    vectors.execute("SELECT core.embedding_partition('cache')")
+    vectors.execute("SELECT core._embedding_partition('cache')")
     if indexed:
         embedding_index(vectors, type="note", embedder="small")
         embedding_index(vectors, type="cache", embedder="small")
@@ -196,7 +196,7 @@ def test_embedding_index_twice_builds_one_index_for_the_partition_and_embedder(
     vectors, kind
 ):
     if kind == "cache":
-        vectors.execute("SELECT core.embedding_partition('cache')")
+        vectors.execute("SELECT core._embedding_partition('cache')")
     first = embedding_index(vectors, type=kind, embedder="small")
     assert embedding_index(vectors, type=kind, embedder="small") == first
     definition = vectors.execute(

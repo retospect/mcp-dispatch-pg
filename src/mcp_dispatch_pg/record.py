@@ -217,7 +217,7 @@ def patch(
     return bool(
         _call(
             connection,
-            "SELECT core.patch(%s, %s, %s::text[], %s, %s, %s)",
+            "SELECT core._patch(%s, %s, %s::text[], %s, %s, %s)",
             (id, actor, list(path), _json(value), expect, _json(note)),
         )
     )
@@ -239,7 +239,7 @@ def move(
     return bool(
         _call(
             connection,
-            "SELECT core.move(%s, %s, %s, %s, %s, %s, %s::text[], %s)",
+            "SELECT core._move(%s, %s, %s, %s, %s, %s, %s::text[], %s)",
             (id, actor, root, parent, pos, owner, list(clear), _json(note)),
         )
     )
@@ -293,7 +293,7 @@ def replace(
     """Retire positional old/new pairs and retarget non-version predecessors."""
     _call(
         connection,
-        "SELECT core.replace(%s::bigint[], %s::bigint[], %s, %s)",
+        "SELECT core._replace(%s::bigint[], %s::bigint[], %s, %s)",
         (list(olds), list(news), actor, _json(note)),
     )
 
@@ -311,7 +311,7 @@ def commit(
     return bool(
         _call(
             connection,
-            "SELECT core.commit(%s, %s, %s, %s, %s)",
+            "SELECT core._commit(%s, %s, %s, %s, %s)",
             (record, holder, actor, media, _json(note)),
         )
     )
@@ -329,7 +329,7 @@ def blank(
         list[int],
         _call(
             connection,
-            "SELECT core.blank(%s::bigint[], %s, %s)",
+            "SELECT core._blank(%s::bigint[], %s, %s)",
             (list(ids), actor, _json(note)),
         ),
     )
@@ -355,7 +355,7 @@ def purge_retired(
     return int(
         _call(
             connection,
-            "SELECT core.purge_retired(%s, %s, %s, %s)",
+            "SELECT core._purge_retired(%s, %s, %s, %s)",
             (type, before, actor, n),
         )
     )
@@ -363,4 +363,4 @@ def purge_retired(
 
 def successor(connection: Connection[Any], *, id: int) -> int:
     """Follow one replacement hop for a non-version row, otherwise return id."""
-    return int(_call(connection, "SELECT core.successor(%s)", (id,)))
+    return int(_call(connection, "SELECT core._successor(%s)", (id,)))

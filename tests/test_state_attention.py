@@ -122,7 +122,7 @@ def test_attend_refuses_missing_records_and_rolls_back_the_whole_batch(content):
 @pytest.mark.parametrize("ids", [None, [None], [[1]], "[0:0]={1}"])
 def test_attend_refuses_malformed_id_arrays(content, ids):
     with pytest.raises(psycopg.Error, match=r"array|nonnull"):
-        content.execute("SELECT core.attend(%s::bigint[], 'read')", (ids,))
+        content.execute("SELECT core._attend(%s::bigint[], 'read')", (ids,))
 
 
 def test_two_reversed_attention_batches_take_rows_in_the_same_order(content):

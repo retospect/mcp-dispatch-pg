@@ -50,15 +50,17 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - Never print a database address, driver error containing it, or a secret.
 - One way to do a thing. An error says what the caller should change.
 - Keep dependencies to psycopg and psycopg-pool. Python 3.12+, ruff and mypy clean.
-- Queue changes go through core.work_put/claim/renew/done/fail; wrappers own no transaction or retry loop.
-- Record changes go through core.put/edit/patch/move/retire/restore/replace/commit/blank/purge/purge_retired.
-- Named files go through core.file_set (which uses the record and alias writers); file types must keep history. Removals clear the blob and keep the record and alias.
-- Blob, link, alias and tagging changes go only through their core.blob_*, core.link_*, core.alias_* and core.tag* / core.untag functions; no other caller writes those tables.
-- Derived, state, attention and anchor changes go through core.summary_put/keyword_put/embedding_put, core.state_put/state_remove, core.attend and core.anchor_* only.
-- Allocate sibling positions through core.pos_after/pos_last and place the row in the same READ COMMITTED transaction.
-- Vector reads go through core.nearest; build indexes after bulk loading through core.embedding_index in a separate transaction.
-- Group grants go through core.group_grant and core.patch; group members are read once per call.
-- Shared readability and link hops go through core.readable and core.links_of, with NULL groups disabling restrictions.
+- A new public function needs the owner's word; the literal in tests/test_surface.py is the gate.
+- Hosts use the 24 public SQL verbs and their matching Python wrappers; every other function is a private part.
+- Queue parts use core._work_put/work_take/_work_renew/work_done/_work_fail; wrappers own no transaction or retry loop.
+- Record parts use core.put/edit/_patch/_move/retire/restore/_replace/_commit/_blank/purge/_purge_retired.
+- Named files use core._file_set through record and alias writers; file types keep history. Removals clear the blob and keep the record and alias.
+- Blob, link, alias and tagging parts use only their designated core writers; no other caller writes those tables.
+- Derived/state/attention/anchor parts use core.derive, core.state, core.anchor or the corresponding private writers only.
+- Allocate sibling positions through core._pos_after/_pos_last and place the row in the same READ COMMITTED transaction.
+- Vector reads use core._nearest; build indexes after bulk loading through core.index in a separate transaction.
+- Group grants use core.grant and core._patch; group members are read once per call.
+- Shared readability uses core._readable_groups and link hops use core.links, with NULL groups disabling restrictions.
 - New SQL functions use security invoker and function-local search_path=pg_catalog; nearest requires pgvector 0.8.0+.
 - Test reset requires the exact database name containing test; module schemas use their normalized module names.
 - Hosts read and write core content through methods only; no host SQL against core tables.

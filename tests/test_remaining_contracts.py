@@ -12,20 +12,20 @@ from tests.content import new
 from tests.test_derived import seed_embedder, write
 
 NAMES = [
-    "summary_put",
-    "keyword_put",
-    "embedding_put",
-    "state_put",
-    "state_remove",
-    "attend",
-    "pos_after",
-    "pos_last",
-    "anchor_text",
-    "anchor_code",
-    "anchor_part",
-    "anchor_resolve",
-    "anchor_remove",
-    "successor",
+    "_summary_put",
+    "_keyword_put",
+    "_embedding_put",
+    "_state_put",
+    "_state_remove",
+    "_attend",
+    "_pos_after",
+    "_pos_last",
+    "_anchor_text",
+    "_anchor_code",
+    "_anchor_part",
+    "_anchor_resolve",
+    "_anchor_remove",
+    "_successor",
 ]
 
 
@@ -43,7 +43,7 @@ def test_every_new_function_is_an_invoker_with_only_pg_catalog_on_its_path(conte
     )
     assert content.execute(
         "SELECT p.provolatile FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n "
-        "ON n.oid = p.pronamespace WHERE n.nspname = 'core' AND p.proname = 'successor'"
+        "ON n.oid = p.pronamespace WHERE n.nspname = 'core' AND p.proname = '_successor'"
     ).fetchone() == ("s",)
 
 
@@ -87,7 +87,7 @@ def test_the_new_writers_take_no_lock_on_a_whole_table_and_preserve_the_callers_
         assert content.execute("SHOW search_path").fetchone() == ("pg_catalog",)
     sources = content.execute(
         "SELECT p.prosrc FROM pg_catalog.pg_proc AS p JOIN pg_catalog.pg_namespace AS n "
-        "ON n.oid = p.pronamespace WHERE n.nspname = 'core' AND p.proname <> 'embedding_partition'"
+        "ON n.oid = p.pronamespace WHERE n.nspname = 'core' AND p.proname <> '_embedding_partition'"
     ).fetchall()
     assert all("LOCK TABLE" not in source.upper() for (source,) in sources)
 
@@ -95,4 +95,4 @@ def test_the_new_writers_take_no_lock_on_a_whole_table_and_preserve_the_callers_
 @pytest.mark.parametrize("ids", [None, [None], [[1]], "[0:0]={1}"])
 def test_anchor_remove_reuses_the_batch_array_contract(content, ids):
     with pytest.raises(psycopg.Error, match=r"array|nonnull"):
-        content.execute("SELECT core.anchor_remove(%s::bigint[])", (ids,))
+        content.execute("SELECT core._anchor_remove(%s::bigint[])", (ids,))

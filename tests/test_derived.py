@@ -122,9 +122,9 @@ def test_a_missing_record_or_null_hash_cannot_receive_derived_rows(content, arti
     assert not write(content, 999999, artifact, b"missing")
     record = new(content)
     query = {
-        "summary": "SELECT core.summary_put(%s, 'card', 'text', NULL, 'writer')",
-        "keyword": "SELECT core.keyword_put(%s, '{}', '{}', NULL)",
-        "vector": "SELECT core.embedding_put(%s, 'tiny', 'body', '[1,2]', NULL)",
+        "summary": "SELECT core._summary_put(%s, 'card', 'text', NULL, 'writer')",
+        "keyword": "SELECT core._keyword_put(%s, '{}', '{}', NULL)",
+        "vector": "SELECT core._embedding_put(%s, 'tiny', 'body', '[1,2]', NULL)",
     }[artifact]
     assert content.execute(query, (record,)).fetchone() == (False,)
 
@@ -134,7 +134,7 @@ def test_a_missing_record_or_null_hash_cannot_receive_derived_rows(content, arti
 def test_an_embedding_has_its_things_type_root_and_partition(content, piece, partition):
     seed_embedder(content)
     if partition:
-        content.execute("SELECT core.embedding_partition('note')")
+        content.execute("SELECT core._embedding_partition('note')")
     root = new(content)
     record = new(content, type="piece", root=root) if piece else root
     assert write(content, record, "vector")
@@ -448,7 +448,7 @@ def test_keyword_put_requires_nonnull_arrays(content, terms, numbers):
     record = new(content)
     with pytest.raises(psycopg.Error, match="nonnull term and number"):
         content.execute(
-            "SELECT core.keyword_put(%s, %s::text[], %s::numeric[], %s)",
+            "SELECT core._keyword_put(%s, %s::text[], %s::numeric[], %s)",
             (record, terms, numbers, current_hash(content, record)),
         )
 

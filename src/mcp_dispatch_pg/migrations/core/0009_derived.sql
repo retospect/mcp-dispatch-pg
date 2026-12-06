@@ -16,7 +16,7 @@ BEGIN
         artifact := pg_catalog.split_part(entry, '@', 1);
         prerequisite := NULLIF(pg_catalog.split_part(entry, '@', 2), '');
         IF prerequisite IS NOT DISTINCT FROM $2 THEN
-            PERFORM core.work_put($1, artifact);
+            PERFORM core._work_put($1, artifact);
         END IF;
     END LOOP;
 END;
@@ -37,7 +37,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.summary_put(record bigint, kind text, text text, of_hash bytea, actor text)
+CREATE FUNCTION core._summary_put(record bigint, kind text, text text, of_hash bytea, actor text)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF NOT core._derived_current($1, $4) THEN
@@ -56,7 +56,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.keyword_put(record bigint, terms text[], numbers numeric[], of_hash bytea)
+CREATE FUNCTION core._keyword_put(record bigint, terms text[], numbers numeric[], of_hash bytea)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     IF NOT core._derived_current($1, $4) THEN
@@ -98,7 +98,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.embedding_put(record bigint, embedder text, part text, vector public.vector, of_hash bytea)
+CREATE FUNCTION core._embedding_put(record bigint, embedder text, part text, vector public.vector, of_hash bytea)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE thing core.record%ROWTYPE;
     wanted integer;

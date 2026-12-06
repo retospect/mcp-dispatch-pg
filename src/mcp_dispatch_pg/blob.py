@@ -13,7 +13,7 @@ def blob_put(connection: Connection[Any], *, bytes: bytes, media: str | None) ->
     """Store bytes once; an existing key keeps its media and storage source."""
     return cast(
         builtins.bytes,
-        _call(connection, "SELECT core.blob_put(%s, %s)", (bytes, media)),
+        _call(connection, "SELECT core._blob_put(%s, %s)", (bytes, media)),
     )
 
 
@@ -30,7 +30,7 @@ def blob_put_path(
         builtins.bytes,
         _call(
             connection,
-            "SELECT core.blob_put_path(%s, %s, %s, %s)",
+            "SELECT core._blob_put_path(%s, %s, %s, %s)",
             (hash, path, size, media),
         ),
     )
@@ -43,6 +43,6 @@ def blob_sweep(
     return cast(
         list[tuple[bytes, str | None]],
         connection.execute(
-            "SELECT hash, path FROM core.blob_sweep(%s, %s)", (older_than, n)
+            "SELECT hash, path FROM core._blob_sweep(%s, %s)", (older_than, n)
         ).fetchall(),
     )

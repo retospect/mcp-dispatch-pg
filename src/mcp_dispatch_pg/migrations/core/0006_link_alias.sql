@@ -85,7 +85,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.link_remove(ids bigint[], actor text, note jsonb DEFAULT NULL)
+CREATE FUNCTION core._link_remove(ids bigint[], actor text, note jsonb DEFAULT NULL)
 RETURNS bigint[] LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE edge core.link%ROWTYPE; result bigint[] := '{}';
 BEGIN
@@ -108,15 +108,15 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.link_put(src bigint, type text, actor text, dst bigint DEFAULT NULL,
-    dst_name text DEFAULT NULL, note jsonb DEFAULT NULL, pin boolean DEFAULT false)
+CREATE FUNCTION core.link(src bigint, type text, actor text, dst bigint DEFAULT NULL,
+    dst_name text DEFAULT NULL, note jsonb DEFAULT NULL, pin boolean DEFAULT false, remove boolean DEFAULT false)
 RETURNS bigint LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE kind core.link_type%ROWTYPE; source bigint := $1; target bigint := $4;
     name text := $5; swap bigint; is_inverse boolean; existing bigint; previous bigint[]; pinned bytea;
 BEGIN
     PERFORM core._record_actor($3); PERFORM core._content_snapshot();
-    IF ($4 IS NULL) = ($5 IS NULL) OR $7 IS NULL THEN
-        RAISE EXCEPTION 'Pass exactly one of dst and dst_name and a nonnull pin flag';
+    IF ($4 IS NULL) = ($5 IS NULL) OR $7 IS NULL OR $8 IS NULL THEN
+        RAISE EXCEPTION 'Pass exactly one of dst and dst_name and nonnull pin and remove flags';
     END IF;
     SELECT t.inverse IS NOT NULL INTO is_inverse FROM core.link_type AS t WHERE t.slug = $2;
     kind := core._link_type_lock($2);
@@ -127,20 +127,38 @@ BEGIN
             RAISE EXCEPTION 'Pass dst_name as a nonempty scheme:value';
         END IF;
         PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('core.alias:' || name, 0));
+        -- A registered name can still have a waiting link when resolution was
+        -- blocked by endpoint policy. Remove that literal edge before resolving.
+        IF $8 AND EXISTS (SELECT 1 FROM core.link AS l
+            WHERE l.src = source AND l.type = kind.slug AND l.dst_name = name) THEN
+            PERFORM core._link_records(source, NULL);
+            SELECT l.id INTO existing FROM core.link AS l
+            WHERE l.src = source AND l.type = kind.slug AND l.dst_name = name;
+            IF FOUND THEN
+                PERFORM core._link_remove(ARRAY[existing], $3, $6);
+                RETURN existing;
+            END IF;
+        END IF;
         SELECT a.record INTO target FROM core.alias AS a
         WHERE a.scheme = pg_catalog.split_part(name, ':', 1)
           AND a.value = pg_catalog.substr(name, pg_catalog.strpos(name, ':') + 1);
         IF FOUND THEN name := NULL; END IF;
     END IF;
     -- The supplied source must be live even when normalization turns it around.
-    IF NOT EXISTS (SELECT 1 FROM core.record AS r WHERE r.id = $1 AND NOT r.version AND r.retired_at IS NULL) THEN
+    IF NOT $8 AND NOT EXISTS (SELECT 1 FROM core.record AS r WHERE r.id = $1 AND NOT r.version AND r.retired_at IS NULL) THEN
         RAISE EXCEPTION 'Pass a live non-version source record';
     END IF;
     IF is_inverse THEN swap := source; source := target; target := swap; END IF;
     IF kind.symmetrical AND target < source THEN swap := source; source := target; target := swap; END IF;
     PERFORM core._link_records(source, target);
-    IF NOT EXISTS (SELECT 1 FROM core.record AS r WHERE r.id = $1 AND NOT r.version AND r.retired_at IS NULL) THEN
+    IF NOT $8 AND NOT EXISTS (SELECT 1 FROM core.record AS r WHERE r.id = $1 AND NOT r.version AND r.retired_at IS NULL) THEN
         RAISE EXCEPTION 'Pass a live non-version source record';
+    END IF;
+    IF $8 THEN
+        SELECT l.id INTO existing FROM core.link AS l WHERE l.src = source AND l.type = kind.slug
+            AND l.dst IS NOT DISTINCT FROM target AND l.dst_name IS NOT DISTINCT FROM name;
+        IF FOUND THEN PERFORM core._link_remove(ARRAY[existing], $3, $6); END IF;
+        RETURN existing;
     END IF;
     PERFORM core._link_check(source, kind.slug, target);
     IF $7 THEN
@@ -156,7 +174,7 @@ BEGIN
     IF kind.single THEN
         SELECT pg_catalog.array_agg(l.id ORDER BY l.id) INTO previous FROM core.link AS l
         WHERE l.src = source AND l.type = kind.slug;
-        IF previous IS NOT NULL THEN PERFORM core.link_remove(previous, $3); END IF;
+        IF previous IS NOT NULL THEN PERFORM core._link_remove(previous, $3); END IF;
     END IF;
     INSERT INTO core.link AS l (src, dst, dst_name, type, note, dst_hash, created_by, created_at)
     VALUES (source, target, name, kind.slug, $6, pinned, $3, pg_catalog.statement_timestamp()) RETURNING l.id INTO existing;
@@ -164,7 +182,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.link_note(id bigint, actor text, note jsonb DEFAULT NULL, merge jsonb DEFAULT NULL)
+CREATE FUNCTION core._link_note(id bigint, actor text, note jsonb DEFAULT NULL, merge jsonb DEFAULT NULL)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE old jsonb; fresh jsonb;
 BEGIN
@@ -183,11 +201,13 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.alias_put(scheme text, value text, record bigint, actor text, move boolean DEFAULT false)
+CREATE FUNCTION core.name(scheme text, value text, record bigint, actor text, move boolean DEFAULT false, remove boolean DEFAULT false)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE prior bigint; edge core.link%ROWTYPE; kind core.link_type%ROWTYPE;
     source bigint; target bigint; swap bigint; blocked bigint := 0; full_name text;
 BEGIN
+    IF $6 IS NULL THEN RAISE EXCEPTION 'Pass a nonnull remove flag'; END IF;
+    IF $6 THEN RETURN core._alias_remove($1, $2, $4); END IF;
     PERFORM core._record_actor($4); PERFORM core._content_snapshot();
     IF $1 IS NULL OR $1 = '' OR pg_catalog.strpos($1, ':') > 0 OR $2 IS NULL OR $2 = '' OR $5 IS NULL THEN
         RAISE EXCEPTION 'Pass a nonempty scheme without a colon, a nonempty value and a nonnull move flag';
@@ -235,7 +255,7 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.alias_remove(scheme text, value text, actor text)
+CREATE FUNCTION core._alias_remove(scheme text, value text, actor text)
 RETURNS boolean LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE subject bigint;
 BEGIN

@@ -15,14 +15,14 @@ def tag_namespace(
     """Find or create a namespace and update its open/closed policy."""
     return int(
         _call(
-            connection, "SELECT core.tag_namespace(%s, %s, %s)", (name, actor, single)
+            connection, "SELECT core._tag_namespace(%s, %s, %s)", (name, actor, single)
         )
     )
 
 
 def tag_id(connection: Connection[Any], *, name: str, actor: str) -> int:
     """Find or create a tag, creating an open namespace only when absent."""
-    return int(_call(connection, "SELECT core.tag_id(%s, %s)", (name, actor)))
+    return int(_call(connection, "SELECT core._tag_id(%s, %s)", (name, actor)))
 
 
 def tag(
@@ -33,14 +33,15 @@ def tag(
     actor: str,
     expires_at: datetime | None = None,
     note: Data = None,
+    remove: bool = False,
 ) -> list[int]:
-    """Return newly tagged records, replacing competitors in a closed namespace."""
+    """Add or remove taggings and return changed record ids in input order."""
     return cast(
         list[int],
         _call(
             connection,
-            "SELECT core.tag(%s::bigint[], %s, %s, %s, %s)",
-            (list(records), tag, actor, expires_at, _json(note)),
+            "SELECT core.tag(%s::bigint[], %s, %s, %s, %s, %s)",
+            (list(records), tag, actor, expires_at, _json(note), remove),
         ),
     )
 
@@ -58,7 +59,7 @@ def untag(
         list[int],
         _call(
             connection,
-            "SELECT core.untag(%s::bigint[], %s, %s, %s)",
+            "SELECT core._untag(%s::bigint[], %s, %s, %s)",
             (list(records), tag, actor, _json(note)),
         ),
     )
@@ -66,4 +67,4 @@ def untag(
 
 def tag_sweep(connection: Connection[Any], *, n: int = 1000) -> int:
     """Remove up to n expired taggings without events."""
-    return int(_call(connection, "SELECT core.tag_sweep(%s)", (n,)))
+    return int(_call(connection, "SELECT core._tag_sweep(%s)", (n,)))

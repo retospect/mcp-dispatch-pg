@@ -20,7 +20,7 @@ def alias_put(
     return bool(
         _call(
             connection,
-            "SELECT core.alias_put(%s, %s, %s, %s, %s)",
+            "SELECT core.name(%s, %s, %s, %s, %s)",
             (scheme, value, record, actor, move),
         )
     )
@@ -32,6 +32,26 @@ def alias_remove(
     """Remove an alias with an event; resolved links keep their target."""
     return bool(
         _call(
-            connection, "SELECT core.alias_remove(%s, %s, %s)", (scheme, value, actor)
+            connection, "SELECT core._alias_remove(%s, %s, %s)", (scheme, value, actor)
+        )
+    )
+
+
+def name(
+    connection: Connection[Any],
+    *,
+    scheme: str,
+    value: str,
+    actor: str,
+    record: int | None = None,
+    move: bool = False,
+    remove: bool = False,
+) -> bool:
+    """Register, move or remove an alias and report whether it changed."""
+    return bool(
+        _call(
+            connection,
+            "SELECT core.name(%s, %s, %s, %s, %s, %s)",
+            (scheme, value, record, actor, move, remove),
         )
     )

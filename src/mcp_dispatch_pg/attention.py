@@ -14,4 +14,4 @@ def attend(
     connection: Connection[Any], *, records: Sequence[int], what: Attention
 ) -> None:
     """Stamp each distinct record once; read also increments its read count."""
-    _call(connection, "SELECT core.attend(%s::bigint[], %s)", (list(records), what))
+    _call(connection, "SELECT core._attend(%s::bigint[], %s)", (list(records), what))

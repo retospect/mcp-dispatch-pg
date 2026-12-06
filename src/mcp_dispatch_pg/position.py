@@ -16,7 +16,7 @@ def pos_after(
 ) -> float:
     """Allocate after a sibling, or first with after=None, renumbering if needed."""
     return float(
-        _call(connection, "SELECT core.pos_after(%s, %s, %s)", (root, parent, after))
+        _call(connection, "SELECT core._pos_after(%s, %s, %s)", (root, parent, after))
     )
 
 
@@ -24,4 +24,4 @@ def pos_last(
     connection: Connection[Any], *, root: int | None, parent: int | None
 ) -> float:
     """Allocate after the last non-version sibling."""
-    return float(_call(connection, "SELECT core.pos_last(%s, %s)", (root, parent)))
+    return float(_call(connection, "SELECT core._pos_last(%s, %s)", (root, parent)))

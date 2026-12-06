@@ -118,14 +118,14 @@ BEGIN
 END;
 $$;
 
-CREATE FUNCTION core.pos_after(root bigint, parent bigint, after bigint) RETURNS double precision
+CREATE FUNCTION core._pos_after(root bigint, parent bigint, after bigint) RETURNS double precision
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     RETURN core._pos_allocate($1, $2, $3, false);
 END;
 $$;
 
-CREATE FUNCTION core.pos_last(root bigint, parent bigint) RETURNS double precision
+CREATE FUNCTION core._pos_last(root bigint, parent bigint) RETURNS double precision
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 BEGIN
     RETURN core._pos_allocate($1, $2, NULL, true);
