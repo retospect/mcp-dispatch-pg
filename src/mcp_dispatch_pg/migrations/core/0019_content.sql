@@ -270,6 +270,17 @@ BEGIN
 END;
 $$;
 
+-- Plan small unindexed branches separately from the surrounding HNSW walk.
+-- Function-local settings restore the walk's scan preferences after execution.
+CREATE FUNCTION core._content_vector_exact(statement text)
+RETURNS SETOF core.nearest_result
+LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog
+SET enable_seqscan = on SET enable_bitmapscan = on AS $$
+BEGIN
+    RETURN QUERY EXECUTE $1;
+END;
+$$;
+
 -- Keep the path decision beside its statement so the caller probes only once.
 -- Favor the filter's indexes during the bounded probe; restore settings before ranking.
 CREATE FUNCTION core._content_nearest_plan(filters jsonb, q public.vector, embedder text,
@@ -278,7 +289,7 @@ RETURNS TABLE (statement text, exact boolean)
 LANGUAGE plpgsql STABLE SECURITY INVOKER SET search_path = pg_catalog SET enable_seqscan = off AS $$
 DECLARE source text := core._content_from($1, $6, $7); length integer; release integer[];
     partition_name text; projection text; branch text; combined text := '';
-    populated boolean; selected bigint;
+    indexed boolean; selected bigint;
     exact_threshold CONSTANT integer := 20000;
     wanted bigint := 4 * ($4::bigint + $5::bigint);
 BEGIN
@@ -332,19 +343,33 @@ BEGIN
             JOIN pg_catalog.pg_class AS c ON c.oid = i.inhrelid
             WHERE i.inhparent = 'core.embedding'::pg_catalog.regclass ORDER BY c.relname
         LOOP
-            IF NOT core._embedding_index_ready(partition_name, $3, length) THEN
+            indexed := core._embedding_index_ready(partition_name, $3, length);
+            IF NOT indexed THEN
                 -- Do not scan a large partition to prove that a particular
-                -- embedder is absent. Any nonempty partition requires its index.
-                EXECUTE pg_catalog.format('SELECT EXISTS (SELECT 1 FROM core.%I LIMIT 1)', partition_name) INTO populated;
-                IF populated THEN RAISE EXCEPTION 'Build core.index for each populated embedding partition and this embedder before broad meaning search'; END IF;
-                CONTINUE;
+                -- embedder is absent. Bound all rows, including other embedders.
+                EXECUTE pg_catalog.format('SELECT pg_catalog.count(*) FROM (SELECT 1 FROM core.%I LIMIT %s) AS bounded',
+                    partition_name, exact_threshold + 1) INTO selected;
+                IF selected > exact_threshold THEN
+                    RAISE EXCEPTION 'Embedding partition core.% row count exceeded %. Build core.index for this embedder in its own transaction before broad meaning search', partition_name, exact_threshold;
+                END IF;
+                IF selected = 0 THEN CONTINUE; END IF;
             END IF;
             -- Scalar correlation prevents a tag-first join from replacing the
             -- ordered HNSW scan with a full vector sort.
             branch := pg_catalog.format('SELECT %s FROM core.%I AS e WHERE e.embedder = %L
-                AND (SELECT r.id %s AND r.id = e.record) IS NOT NULL
-                ORDER BY (e.vector::public.vector(%s)) OPERATOR(public.<=>) (%L::public.vector(%s)) LIMIT %s',
-                projection, partition_name, $3, source, length, $2, length, wanted);
+                AND (SELECT r.id %s AND r.id = e.record) IS NOT NULL',
+                projection, partition_name, $3, source);
+            IF indexed THEN
+                branch := branch || pg_catalog.format('
+                    ORDER BY (e.vector::public.vector(%s)) OPERATOR(public.<=>) (%L::public.vector(%s)) LIMIT %s',
+                    length, $2, length, wanted);
+            ELSE
+                -- Materialization requires an exact sort, even if another
+                -- cosine index exists. Plan with ordinary scan costs locally.
+                branch := pg_catalog.format('SELECT h.* FROM core._content_vector_exact(%L) AS h',
+                    'WITH vectors AS MATERIALIZED (' || branch || ')
+                        SELECT e.* FROM vectors AS e ORDER BY e.distance, e.record, e.part LIMIT ' || wanted::text);
+            END IF;
             combined := combined || CASE WHEN combined = '' THEN '' ELSE ' UNION ALL ' END || '(' || branch || ')';
         END LOOP;
     END IF;

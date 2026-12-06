@@ -17,10 +17,50 @@ from psycopg.types.json import Jsonb
 
 from mcp_dispatch_pg import Content, Runner
 from mcp_dispatch_pg.search import _content_nearest, index
+from tests.content_api import FixedEmbed
 
 pytestmark = [pytest.mark.slow, pytest.mark.timeout(180)]
 QUERY_MS = 15_000
 VECTOR = "[1,0,0,0,0,0,0,0]"
+
+
+@pytest.mark.parametrize("stored_embedder", ["small", "other"])
+def test_an_unindexed_partition_ranks_at_twenty_thousand_rows_and_refuses_above_it(
+    content, stored_embedder
+):
+    content.execute(
+        "INSERT INTO core.embedder (name, dim) VALUES ('small', 3), ('other', 3)"
+    )
+    api = Content(content, actor="writer", embed=FixedEmbed())
+    made = api.put("note", text="fox")
+    content.execute(
+        """
+        INSERT INTO core.embedding (record, embedder, part, vector, of_hash, type, root)
+        SELECT r.id, %s, 'part-' || g, '[1,0,0]'::public.vector, r.hash, r.type, r.id
+        FROM core.record AS r CROSS JOIN pg_catalog.generate_series(1, 20000) AS s(g)
+        WHERE r.id = %s
+        """,
+        (stored_embedder, made.id),
+    )
+    started = perf_counter()
+    assert [r.id for r in api.find(q="fox", by="meaning")] == (
+        [made.id] if stored_embedder == "small" else []
+    )
+    assert perf_counter() - started < QUERY_MS / 1000
+    content.execute(
+        """
+        INSERT INTO core.embedding (record, embedder, part, vector, of_hash, type, root)
+        SELECT r.id, %s, 'one-more', '[1,0,0]'::public.vector, r.hash, r.type, r.id
+        FROM core.record AS r WHERE r.id = %s
+        """,
+        (stored_embedder, made.id),
+    )
+    message = r"partition core\.embedding_shared row count exceeded 20000\. Build core\.index.*in its own transaction"
+    for filters in ({}, {"types": "cache"}):
+        started = perf_counter()
+        with pytest.raises(psycopg.Error, match=message):
+            api.find(q="fox", by="meaning", **filters)
+        assert perf_counter() - started < QUERY_MS / 1000
 
 
 @pytest.fixture
@@ -336,7 +376,8 @@ def test_under_one_thing_uses_the_exact_path_and_root_index(scale):
         node.get("Index Name", "").startswith("embedding_hnsw_") for node in scans
     ), rendered
     assert any(
-        node.get("Index Name") in {"record_root_pos_idx", "record_siblings_pos_idx"}
+        node.get("Index Name")
+        in {"record_root_pos_idx", "record_siblings_pos_idx", "record_outline_idx"}
         for node in scans
     ), rendered
     hits = _content_nearest(

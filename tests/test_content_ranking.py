@@ -41,8 +41,7 @@ def test_among_and_under_select_exact_ranking_without_requiring_an_index(ranked)
         far,
     ]
     assert [r.id for r in api.find(q="fox", by="meaning", under=root)] == [close, far]
-    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
-        api.find(q="fox", by="meaning")
+    assert [r.id for r in api.find(q="fox", by="meaning")] == [close, far]
     index(connection, type="note", embedder="small")
     assert [r.id for r in api.find(q="fox", by="meaning")] == [close, far]
 
@@ -66,9 +65,11 @@ def test_duplicate_parts_can_underfill_a_bounded_walk_without_an_exact_fallback(
     ]
 
 
-def test_a_walk_restores_caller_settings_after_success_and_error(ranked):
+@pytest.mark.parametrize("indexed", [False, True])
+def test_a_walk_restores_caller_settings_after_success_and_error(ranked, indexed):
     connection, _, _, _ = ranked
-    index(connection, type="note", embedder="small")
+    if indexed:
+        index(connection, type="note", embedder="small")
     keys = [
         "enable_seqscan",
         "enable_bitmapscan",
@@ -90,11 +91,14 @@ def test_a_walk_restores_caller_settings_after_success_and_error(ranked):
     before = settings()
     Content(connection, actor="writer", embed=FixedEmbed()).find(q="fox", by="meaning")
     assert settings() == before
+    statement = "SELECT 1::bigint, 1::bigint, 'note'::text, 'body'::text, (1.0 / 0)::double precision"
+    if not indexed:
+        statement = connection.execute(
+            "SELECT pg_catalog.format('SELECT * FROM core._content_vector_exact(%%L)', %s::text)",
+            (statement,),
+        ).fetchone()[0]
     with pytest.raises(psycopg.errors.DivisionByZero), connection.transaction():
-        connection.execute("""
-            SELECT * FROM core._content_vector_walk(
-                'SELECT 1::bigint, 1::bigint, ''note''::text, ''body''::text, (1.0 / 0)::double precision')
-        """)
+        connection.execute("SELECT * FROM core._content_vector_walk(%s)", (statement,))
     assert settings() == before
 
 
@@ -125,6 +129,75 @@ def test_meaning_on_an_empty_installation_returns_no_hits_without_an_index(conte
     )
 
 
+@pytest.mark.parametrize("kind", ["note", "cache"])
+def test_meaning_finds_the_first_put_of_a_type_without_an_index(content, kind):
+    content.execute("INSERT INTO core.embedder (name, dim) VALUES ('small', 3)")
+    content.execute(
+        "UPDATE core.type SET derive = ARRAY['vector'] WHERE slug = %s", (kind,)
+    )
+    api = Content(content, actor="writer", embed=FixedEmbed())
+    made = api.put(kind, text="fox")
+    assert [r.id for r in api.find(q="fox", by="meaning")] == [made.id]
+
+
+@pytest.mark.parametrize("indexed_type", ["note", "cache"])
+def test_meaning_merges_indexed_and_unindexed_partitions_in_distance_order(
+    ranked, indexed_type
+):
+    connection, _, close, far = ranked
+    connection.execute("SELECT core._embedding_partition('cache')")
+    middle = new(connection, type="cache", text="fox")
+    last = new(connection, type="cache", text="fox")
+    api = Content(connection, actor="writer", embed=FixedEmbed())
+    for id, vector in [(middle, [0.8, 0.6, 0]), (last, [-1, 0, 0])]:
+        embedding_put(
+            connection,
+            record=id,
+            embedder="small",
+            part="body",
+            vector=vector,
+            of_hash=api.get(id)[0].hash,
+        )
+    index_name = index(connection, type=indexed_type, embedder="small")
+    expected = [close, middle, far, last]
+    assert [r.id for r in api.find(q="fox", by="meaning")] == expected
+    assert [
+        r.id for r in api.find(q="fox", by="meaning", limit=2, offset=1)
+    ] == expected[1:3]
+    assert [r.id for r in api.find(q="fox", by="meaning", types="piece")] == [
+        close,
+        far,
+    ]
+    assert [r.id for r in api.find(q="fox", by="meaning", types="cache")] == [
+        middle,
+        last,
+    ]
+    statement = connection.execute(
+        "SELECT core._content_nearest_query('{}', '[1,0,0]'::public.vector, 'small', 20, 0, NULL, NULL)"
+    ).fetchone()[0]
+    with connection.transaction(force_rollback=True):
+        connection.execute("SET LOCAL enable_seqscan = off")
+        connection.execute("SET LOCAL enable_bitmapscan = off")
+        plan = connection.execute("EXPLAIN (FORMAT JSON) " + statement).fetchone()[0]
+    rendered = str(plan)
+    assert index_name.removeprefix("core.") in rendered, rendered
+    assert "_content_vector_exact" in rendered, rendered
+    connection.execute(
+        "UPDATE core.record SET owner = 'editor' WHERE id = ANY(%s)", ([close, middle],)
+    )
+    connection.execute(
+        "INSERT INTO core.type (slug, code, module) VALUES ('group', 'gr', 'test') "
+        "ON CONFLICT DO NOTHING"
+    )
+    connection.execute(
+        "INSERT INTO core.link_type (slug) VALUES ('in-group') ON CONFLICT DO NOTHING"
+    )
+    restricted = Content(
+        connection, actor="editor", viewer="editor", groups=[], embed=FixedEmbed()
+    )
+    assert [r.id for r in restricted.find(q="fox", by="meaning")] == [middle]
+
+
 def test_filters_rank_exactly_at_twenty_thousand_records_and_walk_above_it(ranked):
     connection, _, close, far = ranked
     connection.execute(
@@ -138,14 +211,26 @@ def test_filters_rank_exactly_at_twenty_thousand_records_and_walk_above_it(ranke
     api = Content(connection, actor="writer", embed=FixedEmbed())
     hits = [r.id for r in api.find(q="fox", by="meaning", owner="subset")]
     assert hits == [close, far], hits
-    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
-        api.find(q="fox", by="meaning", types="piece")
+    assert [r.id for r in api.find(q="fox", by="meaning", types="piece")] == [
+        close,
+        far,
+    ]
+    assert connection.execute(
+        "SELECT exact FROM core._content_nearest_plan(%s, '[1,0,0]'::public.vector, 'small', 20, 0, NULL, NULL)",
+        (Jsonb({"owner": "subset"}),),
+    ).fetchone() == (True,)
     connection.execute("""
         INSERT INTO core.record (type, hash, created_by, owner)
         VALUES ('note', pg_catalog.decode(pg_catalog.repeat('00', 32), 'hex'), 'writer', 'subset')
     """)
-    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
-        api.find(q="fox", by="meaning", owner="subset")
+    assert [r.id for r in api.find(q="fox", by="meaning", owner="subset")] == [
+        close,
+        far,
+    ]
+    assert connection.execute(
+        "SELECT exact FROM core._content_nearest_plan(%s, '[1,0,0]'::public.vector, 'small', 20, 0, NULL, NULL)",
+        (Jsonb({"owner": "subset"}),),
+    ).fetchone() == (False,)
 
 
 @pytest.mark.parametrize(
@@ -240,8 +325,9 @@ def test_unknown_tags_skip_statements_and_unknown_exclusions_are_dropped(ranked)
         (Jsonb({"without": ["topic:missing'"]}),),
     ).fetchone()[0]
     assert "core.tagging" not in source, source
-    with pytest.raises(psycopg.Error, match=r"Build core\.index"):
-        api.find(without=["topic:missing'"], q="fox", by="meaning")
+    assert [
+        r.id for r in api.find(without=["topic:missing'"], q="fox", by="meaning")
+    ] == [close, far]
     index(connection, type="note", embedder="small")
     ids = [r.id for r in api.find(without=["topic:missing'"], q="fox", by="meaning")]
     assert ids == [close, far], ids

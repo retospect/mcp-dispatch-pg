@@ -329,16 +329,18 @@ when `under` selects one document, or when additional filters select at most
 20,000 readable records. A bounded probe uses the filter indexes and stops after
 20,001 matches; it counts records, including those without vectors. This cutoff
 keeps exact work bounded while covering selective owner, tag, parent and time
-filters. Searches with only type filters skip the probe and use HNSW. The exact
+filters. Searches with only type filters skip the record probe. The exact
 paths materialize only the selected set and look up its vectors by record.
-Other meaning searches issue one ordered HNSW query per physical embedding
-partition, including the shared partition;
+Other meaning searches issue one ordered query per physical embedding
+partition, including the shared partition, using HNSW wherever its index is ready;
 pieces are partitioned by their containing thing's type, while `types` still
 filters their own record type. Every filter and root ownership/group-membership
-check is inside that query. After bulk loading, build `core.index` for the requested
-embedder on every nonempty embedding partition. This includes partitions with
-only other embedders or excluded record types: a broad search refuses a nonempty
-partition without that index, keeping the missing-index check bounded too.
+check is inside that query. Without a ready index for the requested embedder, a
+bounded probe counts at most 20,001 partition rows: at most 20,000 rows rank exactly,
+and a larger partition requires `core.index` to build its index in its own transaction.
+The probe includes other embedders and excluded record types. Small exact branches
+enable sequential and bitmap scans locally, then restore the surrounding walk's
+settings; their results merge with indexed branches in distance order.
 Embedders above the full-precision HNSW limit of 2,000 dimensions require an exact
 path.
 
