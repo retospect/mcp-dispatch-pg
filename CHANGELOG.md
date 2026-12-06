@@ -1,6 +1,9 @@
 # Changelog
 
-## 0.1.0.dev0
+## 0.1.0a1
+
+A pre-release for packages that build on the schema. Until 0.1.0 the migration
+files may still change: apply a pre-release only to a database you can drop.
 
 - Add named file writes with blob-key conflicts, removal states and version/prefix readers.
 - Compare alias values by bytes for literal prefix index ranges.
