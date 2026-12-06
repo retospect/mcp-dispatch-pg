@@ -171,7 +171,7 @@ def walk(
     connection: Connection[Any],
     *,
     ids: Sequence[int],
-    types: Sequence[str],
+    types: Sequence[str] | None,
     depth: int,
     incoming: bool = False,
     viewer: str | None = None,
@@ -181,7 +181,7 @@ def walk(
     """Walk links breadth first, once per readable record at its least depth."""
     rows = connection.execute(
         "SELECT record, depth, via, source FROM core._walk(%s::bigint[], %s::text[], %s, %s, %s, %s::bigint[], %s)",
-        (list(ids), list(types), depth, incoming, viewer, _array(groups), cap),
+        (list(ids), _array(types), depth, incoming, viewer, _array(groups), cap),
     ).fetchall()
     return [Walk(*row) for row in rows]
 
@@ -347,3 +347,130 @@ def state_of(
         (list(records), _array(keys), viewer, _array(groups)),
     ).fetchall()
     return [State(*row) for row in rows]
+
+
+# Private adapters for Content; the older partial-filter readers remain available.
+def _content_codes(connection: Connection[Any]) -> dict[str, str]:
+    return dict(connection.execute("SELECT * FROM core._content_codes()").fetchall())
+
+
+def _content_resolve(
+    connection: Connection[Any],
+    *,
+    handles: Sequence[str],
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[Resolved]:
+    rows = connection.execute(
+        "SELECT handle, record FROM core._content_resolve(%s::text[], %s, %s::bigint[])",
+        (list(handles), viewer, _array(groups)),
+    ).fetchall()
+    return [Resolved(*row) for row in rows]
+
+
+def _content_lock(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[Record]:
+    rows = connection.execute(
+        "SELECT * FROM core._content_lock(%s::bigint[], %s, %s::bigint[])",
+        (list(ids), viewer, _array(groups)),
+    ).fetchall()
+    return [Record(*row) for row in rows]
+
+
+def _content_blobs(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> dict[int, bytes | None]:
+    return dict(
+        connection.execute(
+            "SELECT * FROM core._content_blobs(%s::bigint[], %s, %s::bigint[])",
+            (list(ids), viewer, _array(groups)),
+        ).fetchall()
+    )
+
+
+def _content_find(
+    connection: Connection[Any],
+    *,
+    filters: JSON,
+    order: str | None,
+    n: int,
+    skip: int,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[Record]:
+    rows = connection.execute(
+        "SELECT * FROM core._content_find(%s, %s, %s, %s, %s, %s::bigint[])",
+        (_json(filters), order, n, skip, viewer, _array(groups)),
+    ).fetchall()
+    return [Record(*row) for row in rows]
+
+
+def _content_count(
+    connection: Connection[Any],
+    *,
+    filters: JSON,
+    kind: str | None,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> int | dict[str, int]:
+    result = _call(
+        connection,
+        "SELECT core._content_count(%s, %s, %s, %s::bigint[])",
+        (_json(filters), kind, viewer, _array(groups)),
+    )
+    if isinstance(result, dict):
+        return {str(k): int(v) for k, v in result.items()}
+    return int(result)
+
+
+@dataclass(frozen=True)
+class _ContentChange:
+    subject: int
+    at: datetime
+    actor: str
+    event: str
+    payload: JSON
+    version: int | None
+    kind: int
+    id: int
+
+
+def _content_history(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    n: int,
+    before: tuple[datetime, int, int] | None,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[_ContentChange]:
+    at, kind, id = (None, None, None) if before is None else before
+    rows = connection.execute(
+        "SELECT * FROM core._content_history(%s::bigint[], %s, %s, %s, %s, %s, %s::bigint[])",
+        (list(ids), n, at, kind, id, viewer, _array(groups)),
+    ).fetchall()
+    return [_ContentChange(*row) for row in rows]
+
+
+def _content_name_remove(
+    connection: Connection[Any],
+    *,
+    id: int,
+    scheme: str,
+    value: str,
+    actor: str,
+) -> None:
+    _call(
+        connection,
+        "SELECT core._content_name_remove(%s, %s, %s, %s)",
+        (id, scheme, value, actor),
+    )

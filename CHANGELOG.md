@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+## 0.1.0a2
+
+- Index the log by run and line (`event_run_idx (run, id)`), so the newest lines of one run are read from the index.
+- Known limit: `Content.find` with `q` or `near` collects every record the filters select before it ranks. It is exact and fast on tens of thousands of records and not yet fit for millions; the ranking path is to be moved onto the vector and word indexes before 0.1.0.
+
+- Add the twelve-method Content facade with frozen Record, Link and Change results, KEEP and conflicts carrying the current record.
+- Compose permission-checked writes in savepoints, with batch metadata, mixed handles, blob bytes, attention and stable merged-history cursors.
+- Apply one complete filter set before word/vector ranking and reciprocal rank fusion, with one-statement total/type/namespace counts.
+- Define filterable type.fields keys and add one shared GIN data-containment index; preserve the existing wrappers and SQL entry points.
 - Limit the public SQL surface to 24 names; all other functions are private parts.
 - Fold removal into tag/link/name/state, derived groups into derive, and failures into work_done.
 - Add bounded sweep with caller-supplied retirement ages and external blob paths, and one anchor creator.

@@ -144,6 +144,160 @@ include both ends. The existing creators retain range and observation checks.
 `name` keeps the former SQL argument order: pass NULL for `record` when removing
 an alias; the Python wrapper supplies it when omitted.
 
+## Content
+
+Hosts use `Content`, a per-request facade over the existing typed wrappers.
+Construct it with `Content(connection, *, actor, viewer=None, groups=None,
+embed=None)`. The actor authors writes; viewer and groups select readable content.
+As in the SQL readers, `groups=None` disables restrictions, while `groups=[]`
+permits ownership only. Writes refuse missing or unreadable subjects and check
+placement references too. The registries still belong to the host's migrations.
+
+Use the caller's transaction. Every composed operation uses a nested transaction
+(savepoint when a transaction is already active), so a failed name, move or
+optimistic check rolls back that operation. No retry loop is added. In autocommit
+mode the operation opens one transaction. An idle non-autocommit connection
+keeps its implicit transaction open for the caller to commit or roll back.
+Position allocation requires READ
+COMMITTED, as do the existing position wrappers.
+
+```python
+get(handles, *, follow=True, bytes=False, mark=None)
+find(*, types=None, q=None, by="both", near=None,
+     tags=(), without=(), under=None, parent=None, owner=None, where=None,
+     since=None, until=None, among=None, retired=False,
+     order=None, limit=20, offset=0, count=False, mark=None)
+links(ids, *, types=None, depth=1, incoming=False)
+history(ids, *, limit=100, before=None)
+put(type, *, title=None, text=None, data=None, blob=None, under=None, parent=None,
+    after=None, owner=None, tags=(), names=())
+edit(id, *, title=KEEP, text=KEEP, data=KEEP, blob=KEEP, parent=KEEP, after=KEEP,
+     expect=None)
+retire(ids, *, replaced_by=None)
+restore(ids)
+tag(ids, *, add=(), remove=())
+link(src, type, dst, *, note=None, remove=False)
+name(id, scheme, value, *, remove=False)
+state(id, key, value)
+```
+
+- `get` returns records in mixed id, type-code handle and `scheme:value` order, omitting unknown or unreadable handles and following replacements unless disabled.
+- `find` returns filtered records, ranked results, a total count, or counts by type or tag namespace.
+- `links` reads oriented hops, with deeper walks visiting each destination once at its smallest depth.
+- `history` merges log lines and earlier versions into a newest-first batch timeline.
+- `put` creates a thing or, with `under`, a piece, placing it and setting tags and `(scheme, value)` names atomically.
+- `edit` changes supplied fields, merges data keys (None removes a key), clears explicit None fields, moves and checks an expected content hash.
+- `retire` hides a batch and optionally replaces every subject with one successor.
+- `restore` brings back retired subjects and the pieces carried by their retirement.
+- `tag` removes then adds named tags across a batch, creating only added tags.
+- `link` adds or removes an oriented link to an id or an unresolved `scheme:value` name.
+- `name` registers a name or removes it from the supplied record, refusing to remove another record's name.
+- `state` sets current JSON state, with None clearing a key and `id=None` selecting installation state.
+
+The frozen `Record` carries `id`, `handle`, `type`, `title`, `text`, `data`,
+`root`, `parent`, `pos`, `owner`, creation/edit metadata, `retired_at`,
+`replaced_by`, `hash`, `blob`, `bytes`, direct `tags`, `state`, `rank` and `snippet`.
+Tags and state are each fetched in one batch. `hash` and `blob` are SHA-256 bytes;
+`expect` takes the returned `hash`. `Conflict.current` carries the current readable
+Record after the failed operation has rolled back. The hash guards content;
+placement, tags and state do not participate in it.
+
+`blob` input is raw bytes, stored with media `application/octet-stream`, or the
+64-character hexadecimal hash of an existing blob (`record.blob.hex()`). This
+avoids confusing a 32-byte payload with a hash. `get(bytes=True)` returns database
+blob bytes; externally stored paths have no database bytes and answer None.
+`after=None` appends to the sibling group; `edit` leaves placement alone when
+both placement arguments are KEEP. Standalone things have no sibling position.
+A piece's new thing parent becomes its root; a piece parent supplies its root.
+
+Attention `mark` accepts the table's `read`, `seen`, `dreamt`, `watched` and
+`recalled`; `read` increments the count and None writes no attention. Word
+snippets contain PostgreSQL highlight markup and need escaping or sanitizing
+before display.
+
+`find` applies every filter before each ranking limit, including exclusions,
+parent, owner, inclusive creation-time bounds, containment and `among` ids.
+It selects non-version records of their own `type`, including pieces; `under`
+restricts to a thing's document body and defaults to depth-first document order.
+Tag filters require direct carried tags, consistently across rankings; unknown
+positive tags match nothing and unknown exclusions are ignored. As with the
+existing filter readers, expired unswept tags still participate in filters.
+Without a query or explicit order, other finds sort newest first. Orders are
+`created`, `edited`, `title`, `pos` and their minus-prefixed reverses; null titles
+and positions sort last. Limits are 1–1000 and offsets are nonnegative.
+
+`core.type.fields` previously had no prescribed shape. Content reads it as a
+JSON object keyed by filterable data keys, for example `{"color": {}, "size": {}}`;
+values remain host metadata. Every selected type must declare each `where` key,
+including when types is None and therefore selects the entire registry. Otherwise
+`find` raises ValueError naming the key and type. One GIN jsonb containment index
+serves every declared key; no per-key index or registry writer is added.
+
+An embedder implements `name: str` and
+`__call__(texts: list[str]) -> Sequence[Sequence[float]]`, returning one vector
+per text with the dimensions registered under that name in `core.embedder`.
+Content embeds `[q]` once. Word ranking uses English web search; meaning ranking
+requires embed. Both uses reciprocal rank fusion with constant 60, fetching each
+list to `max(4 * (limit + offset), 50)`, and falls back to words without embed.
+Ranks are word rank, cosine similarity (`1 - distance`), or the fusion score.
+`near` uses that record's own stored vector; without embed it chooses the first
+embedder and part in lexical order, otherwise it uses the supplied embedder's
+first part. An unreadable near record returns no hits. Vector parts are reduced
+to the closest part per record before pagination. To preserve complete results
+through the existing nearest wrapper, this path requests every eligible vector;
+its work grows with the filtered vector set. Retiring a record removes its
+vectors, so `retired=True` cannot recover those vectors for meaning search.
+
+`count=True`, `count="type"` and `count="NAMESPACE"` each execute one SQL statement
+without fetching records and ignore query, ranking and pagination. Namespace
+counts map unexpired tag values to distinct record counts. Counts and ranking
+share the same candidates. Count calls do not stamp attention.
+
+`Link.src`/`dst` are oriented from the asked source, including inverse names;
+`title` belongs to the readable other end, `depth` starts at 1, and `via` is the
+previous edge used to reach this source (None for a start). Unreadable ends are
+omitted; unresolved names remain visible. Walk depth is 1–64 and the existing
+10,000-record walk cap applies.
+
+`Change` carries `at`, `actor`, `event`, `payload`, optional version `record`,
+`subject` for batch association, and `cursor`; pass the last cursor as `before`.
+The cursor is `(timestamp, kind, id)`, with kind 1 for events and 0 for versions,
+which pages ties without omissions. The limit covers the merged batch. Version
+entries are timestamped when the snapshot was made (`retired_at`), and their actor
+is the snapshot's content author. Tags and state have no historical snapshots,
+so version Records carry empty tags/state. Other content fields retain their
+stored historical values.
+
+The private `_content_find`, `_content_words`, `_content_nearest`, `_content_count`
+and `_content_history` SQL functions supersede the partial-filter `find`, `search`,
+`nearest`, `count` and event-only `history` for this facade; those existing
+functions and wrappers remain available. All content changes still go through
+the established writers.
+
+For example, a kind's handler can create a note, then recall its newest matching
+notes, in the host call's transaction:
+
+```python
+from mcp_dispatch_pg import Content
+
+
+def note_handler(connection, *, actor, title, text, embed):
+    with connection.transaction():
+        content = Content(connection, actor=actor, viewer=actor, embed=embed)
+        made = content.put(
+            "note",
+            title=title,
+            text=text,
+            owner=actor,
+            tags=("topic:notes",),
+            names=(("local", title),),
+        )
+        recalled = content.find(
+            types=("note",), q=text, tags=("topic:notes",), limit=5, mark="recalled"
+        )
+        return made, recalled
+```
+
 ## Writing records
 
 `mcp_dispatch_pg.record` provides `put`, `edit`, `patch`, `move`, `retire`,

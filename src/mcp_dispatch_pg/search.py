@@ -6,7 +6,8 @@ from typing import Any
 
 from psycopg import Connection
 
-from .record import _call
+from .read import Search, _array
+from .record import JSON, _call, _json
 
 
 @dataclass(frozen=True)
@@ -61,3 +62,50 @@ def embedding_index(connection: Connection[Any], *, type: str, embedder: str) ->
 def index(connection: Connection[Any], *, type: str, embedder: str) -> str:
     """Build/reuse a vector index in a transaction after bulk loading."""
     return embedding_index(connection, type=type, embedder=embedder)
+
+
+def _content_words(
+    connection: Connection[Any],
+    *,
+    filters: JSON,
+    q: str,
+    n: int,
+    skip: int,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[Search]:
+    """Rank words after the complete Content filter set, including pagination."""
+    rows = connection.execute(
+        "SELECT * FROM core._content_words(%s, %s, %s, %s, %s, %s::bigint[])",
+        (_json(filters), q, n, skip, viewer, _array(groups)),
+    ).fetchall()
+    return [Search(*row) for row in rows]
+
+
+def _content_nearest(
+    connection: Connection[Any],
+    *,
+    filters: JSON,
+    q: Sequence[float] | None,
+    embedder: str | None,
+    near: int | None,
+    n: int,
+    skip: int,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[Nearest]:
+    """Rank distinct records after all Content filters, optionally from a stored vector."""
+    rows = connection.execute(
+        "SELECT * FROM core._content_nearest(%s, %s::public.vector, %s, %s, %s, %s, %s, %s::bigint[])",
+        (
+            _json(filters),
+            None if q is None else "[" + ",".join(map(str, q)) + "]",
+            embedder,
+            near,
+            n,
+            skip,
+            viewer,
+            _array(groups),
+        ),
+    ).fetchall()
+    return [Nearest(*row) for row in rows]

@@ -1,0 +1,344 @@
+"""Batch retrieval, filtered ranking, graph hops and merged timelines."""
+
+from collections.abc import Sequence
+from datetime import datetime
+from typing import cast
+
+import psycopg
+
+from .. import link, read, search
+from ..record import JSON
+from ._base import _Context, _ids, _mark, _texts
+from ._types import Change, Cursor, Link, Record
+
+
+class _Reads(_Context):
+    def get(
+        self,
+        handles: int | str | Sequence[int | str],
+        *,
+        follow: bool = True,
+        bytes: bool = False,
+        mark: str | None = None,
+    ) -> list[Record]:
+        """Resolve mixed handles in input order, omitting missing and unreadable rows."""
+        _mark(mark)
+        asked = [handles] if isinstance(handles, int | str) else list(handles)
+        with self._scope():
+            resolved = read._content_resolve(
+                self._connection,
+                handles=[str(h) for h in asked],
+                viewer=None,
+                groups=None,
+            )
+            return self._assemble(
+                self._raw([h.record for h in resolved], follow=follow),
+                bytes=bytes,
+                mark=mark,
+            )
+
+    def find(
+        self,
+        *,
+        types: str | Sequence[str] | None = None,
+        q: str | None = None,
+        by: str = "both",
+        near: int | None = None,
+        tags: Sequence[str] = (),
+        without: Sequence[str] = (),
+        under: int | None = None,
+        parent: int | None = None,
+        owner: str | None = None,
+        where: dict[str, JSON] | None = None,
+        since: datetime | None = None,
+        until: datetime | None = None,
+        among: Sequence[int] | None = None,
+        retired: bool = False,
+        order: str | None = None,
+        limit: int = 20,
+        offset: int = 0,
+        count: bool | str = False,
+        mark: str | None = None,
+    ) -> list[Record] | int | dict[str, int]:
+        """Filter before ranking; count ignores query, ranking and pagination."""
+        if not 1 <= limit <= 1000 or offset < 0:
+            raise ValueError("Pass limit between 1 and 1000 and a nonnegative offset")
+        if by not in ("words", "meaning", "both"):
+            raise ValueError("Choose words, meaning or both for by")
+        if q is not None and near is not None and not count:
+            raise ValueError("Pass q or near to select one ranking query")
+        if where is not None and not isinstance(where, dict):
+            raise ValueError("Pass an object of declared data keys for where")
+        _mark(mark)
+        filters: dict[str, JSON] = {
+            "tags": list(tags),
+            "without": list(without),
+            "retired": retired,
+        }
+        optional: dict[str, JSON] = {
+            "types": cast(JSON, _texts(types)),
+            "under": under,
+            "parent": parent,
+            "owner": owner,
+            "where": where,
+            "since": None if since is None else since.isoformat(),
+            "until": None if until is None else until.isoformat(),
+            "among": None if among is None else list(among),
+        }
+        filters.update({k: v for k, v in optional.items() if v is not None})
+        try:
+            if count:
+                return read._content_count(
+                    self._connection,
+                    filters=filters,
+                    kind=None if count is True else cast(str, count),
+                    viewer=self._viewer,
+                    groups=self._groups,
+                )
+            with self._scope():
+                if q is None and near is None:
+                    rows = read._content_find(
+                        self._connection,
+                        filters=filters,
+                        order=order,
+                        n=limit,
+                        skip=offset,
+                        viewer=self._viewer,
+                        groups=self._groups,
+                    )
+                    return self._assemble(rows, mark=mark)
+                return self._ranked(
+                    filters,
+                    q=q,
+                    by=by,
+                    near=near,
+                    limit=limit,
+                    offset=offset,
+                    mark=mark,
+                )
+        except psycopg.errors.InvalidParameterValue as error:
+            raise ValueError(
+                error.diag.message_primary or "Change the search filters"
+            ) from None
+
+    def _ranked(
+        self,
+        filters: JSON,
+        *,
+        q: str | None,
+        by: str,
+        near: int | None,
+        limit: int,
+        offset: int,
+        mark: str | None,
+    ) -> list[Record]:
+        use_words = q is not None and by != "meaning"
+        use_vectors = near is not None or (
+            q is not None and by != "words" and self._embed is not None
+        )
+        if q is not None and by == "meaning" and self._embed is None:
+            raise ValueError(
+                "Supply embed when constructing Content to search by meaning"
+            )
+        fused = use_words and use_vectors
+        n = max(4 * (limit + offset), 50) if fused else limit
+        skip = 0 if fused else offset
+        words = (
+            search._content_words(
+                self._connection,
+                filters=filters,
+                q=cast(str, q),
+                n=n,
+                skip=skip,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            if use_words
+            else []
+        )
+        vector = None
+        if use_vectors and near is None:
+            assert self._embed is not None and q is not None
+            embedded = self._embed([q])
+            if len(embedded) != 1:
+                raise ValueError("Return one vector per text from embed")
+            vector = embedded[0]
+        vectors = (
+            search._content_nearest(
+                self._connection,
+                filters=filters,
+                q=vector,
+                embedder=None if self._embed is None else self._embed.name,
+                near=near,
+                n=n,
+                skip=skip,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            if use_vectors
+            else []
+        )
+        snippets = {h.record: h.headline for h in words}
+        if fused:
+            ranks: dict[int, float] = {}
+            for hits in ([h.record for h in words], [h.record for h in vectors]):
+                for position, id in enumerate(hits, 1):
+                    ranks[id] = ranks.get(id, 0) + 1 / (60 + position)
+            ids = sorted(ranks, key=lambda id: (-ranks[id], id))[
+                offset : offset + limit
+            ]
+        elif use_vectors:
+            ranks = {h.record: 1 - h.distance for h in vectors}
+            ids = [h.record for h in vectors]
+        else:
+            ranks = {h.record: h.rank for h in words}
+            ids = [h.record for h in words]
+        if use_vectors and q is not None and ids:
+            # A vector hit can match words outside the fusion candidate window.
+            snippet_filters = dict(cast(dict[str, JSON], filters))
+            snippet_filters["among"] = cast(JSON, ids)
+            matched = search._content_words(
+                self._connection,
+                filters=snippet_filters,
+                q=q,
+                n=limit,
+                skip=0,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            snippets = {hit.record: hit.headline for hit in matched}
+        return self._assemble(self._raw(ids), mark=mark, ranks=ranks, snippets=snippets)
+
+    def links(
+        self,
+        ids: int | Sequence[int],
+        *,
+        types: str | Sequence[str] | None = None,
+        depth: int = 1,
+        incoming: bool = False,
+    ) -> list[Link]:
+        """Read oriented links, walking each destination once at its smallest depth."""
+        if not 1 <= depth <= 64:
+            raise ValueError("Pass depth between 1 and 64")
+        kinds = _texts(types)
+        with self._scope():
+            if depth == 1:
+                edges = link.links_of(
+                    self._connection,
+                    records=_ids(ids),
+                    types=kinds,
+                    incoming=incoming,
+                    viewer=self._viewer,
+                    groups=self._groups,
+                )
+                return [
+                    Link(
+                        e.id,
+                        e.record,
+                        e.type,
+                        e.other,
+                        e.other_name,
+                        e.title,
+                        cast(JSON, e.note),
+                        1,
+                        None,
+                    )
+                    for e in edges
+                    if e.other is not None or e.other_name is not None
+                ]
+            walks = read.walk(
+                self._connection,
+                ids=_ids(ids),
+                types=kinds,
+                depth=depth,
+                incoming=incoming,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            sources = {w.record: w for w in walks if w.depth < depth}
+            reached = {w.record: w for w in walks if w.depth > 0}
+            edges = link.links_of(
+                self._connection,
+                records=list(sources),
+                types=kinds,
+                incoming=incoming,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            result = []
+            emitted: set[int] = set()
+            for edge in edges:
+                source = sources[edge.record]
+                target = reached.get(edge.other) if edge.other is not None else None
+                if (
+                    target is not None
+                    and target.record not in emitted
+                    and (target.via, target.source) == (edge.id, edge.record)
+                ):
+                    emitted.add(target.record)
+                    result.append(
+                        Link(
+                            edge.id,
+                            edge.record,
+                            edge.type,
+                            edge.other,
+                            edge.other_name,
+                            edge.title,
+                            cast(JSON, edge.note),
+                            target.depth,
+                            source.via,
+                        )
+                    )
+                elif edge.other is None and edge.other_name is not None:
+                    result.append(
+                        Link(
+                            edge.id,
+                            edge.record,
+                            edge.type,
+                            None,
+                            edge.other_name,
+                            edge.title,
+                            cast(JSON, edge.note),
+                            source.depth + 1,
+                            source.via,
+                        )
+                    )
+            return result
+
+    def history(
+        self,
+        ids: int | Sequence[int],
+        *,
+        limit: int = 100,
+        before: Cursor | None = None,
+    ) -> list[Change]:
+        """Merge events and snapshots; before is the last returned Change.cursor."""
+        if not 1 <= limit <= 1000:
+            raise ValueError("Pass history limit between 1 and 1000")
+        with self._scope():
+            timeline = read._content_history(
+                self._connection,
+                ids=_ids(ids),
+                n=limit,
+                before=before,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            versions = [c.version for c in timeline if c.version is not None]
+            records = (
+                {r.id: r for r in self._assemble(self._raw(versions), historical=True)}
+                if versions
+                else {}
+            )
+            return [
+                Change(
+                    c.at,
+                    c.actor,
+                    c.event,
+                    c.payload,
+                    records.get(c.version) if c.version is not None else None,
+                    c.subject,
+                    (c.at, c.kind, c.id),
+                )
+                for c in timeline
+            ]

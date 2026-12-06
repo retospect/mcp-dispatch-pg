@@ -1,0 +1,92 @@
+"""Request content values and the host's embedding contract."""
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Protocol
+
+from ..record import JSON
+from ..record import Conflict as RecordConflict
+
+
+class Embed(Protocol):
+    """A registered embedder name and one vector for each supplied text."""
+
+    @property
+    def name(self) -> str: ...
+
+    def __call__(self, texts: list[str]) -> Sequence[Sequence[float]]: ...
+
+
+class _Keep:
+    def __repr__(self) -> str:
+        return "KEEP"
+
+
+KEEP = _Keep()
+type Cursor = tuple[datetime, int, int]
+
+
+@dataclass(frozen=True)
+class Record:
+    """Content with direct tags, current state and optional retrieval metadata."""
+
+    id: int
+    handle: str
+    type: str
+    title: str | None
+    text: str | None
+    data: JSON
+    root: int | None
+    parent: int | None
+    pos: float | None
+    owner: str | None
+    created_at: datetime
+    created_by: str
+    edited_at: datetime | None
+    edited_by: str | None
+    retired_at: datetime | None
+    replaced_by: int | None
+    hash: bytes
+    blob: bytes | None
+    bytes: bytes | None
+    tags: list[str]
+    state: dict[str, JSON]
+    rank: float | None = None
+    snippet: str | None = None
+
+
+@dataclass(frozen=True)
+class Link:
+    """An oriented hop; via is the previous edge on a walk, if any."""
+
+    id: int
+    src: int
+    type: str
+    dst: int | None
+    dst_name: str | None
+    title: str | None
+    note: JSON
+    depth: int
+    via: int | None
+
+
+@dataclass(frozen=True)
+class Change:
+    """A timeline entry; pass cursor as before to continue the batch timeline."""
+
+    at: datetime
+    actor: str
+    event: str
+    payload: JSON
+    record: Record | None
+    subject: int
+    cursor: Cursor
+
+
+class Conflict(RecordConflict):
+    """An optimistic edit failed; current is the readable record after rollback."""
+
+    def __init__(self, current: Record) -> None:
+        super().__init__("Record conflict: merge with current and retry with its hash")
+        self.current = current
