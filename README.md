@@ -872,8 +872,8 @@ A namespace is a live tag thing with its title as name and no parent, found as
 and the namespace thing as parent, or is found as `tag:value` and has no parent.
 Keep tag/namespace titles and parentage stable after creation; renaming or
 reparenting existing taggings is not implemented. Namespace names contain no
-colon; tag names contain at most one colon and require
-nonempty parts. Existing aliases must match that live tag structure. New
+colon; a tag name splits at its first colon into namespace and tag, both
+nonempty, and the tag part may hold further colons. Existing aliases must match that live tag structure. New
 namespaces are open unless explicitly closed. Finding a tag in an existing
 namespace preserves its policy. `tag_namespace` changes an existing policy through
 `patch` and updates existing taggings' copied `single` flags. Closing fails if any

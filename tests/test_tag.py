@@ -262,10 +262,20 @@ def test_tag_identity_functions_require_the_caller_to_register_the_tag_type(
         function(content, name="label", actor="writer")
 
 
-@pytest.mark.parametrize("name", ["", ":open", "STATUS:", "a:b:c", None])
-def test_tag_names_require_nonempty_parts_and_at_most_one_namespace(content, name):
+@pytest.mark.parametrize("name", ["", ":open", "STATUS:", None])
+def test_tag_names_require_nonempty_parts(content, name):
     with pytest.raises(psycopg.Error), content.transaction():
         named(content, name)
+
+
+def test_a_tag_name_splits_at_its_first_colon_only(content):
+    found = named(content, "source:budget:quota")
+    assert row(content, "record", found)["title"] == "budget:quota"
+    assert named(content, "source:budget:quota") == found
+    namespace = content.execute(
+        "SELECT record FROM core.alias WHERE scheme = 'tag' AND value = 'source:'"
+    ).fetchone()[0]
+    assert row(content, "record", found)["parent"] == namespace
 
 
 @pytest.mark.parametrize("name", ["", "a:b", None])

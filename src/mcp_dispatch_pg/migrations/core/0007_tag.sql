@@ -48,8 +48,9 @@ BEGIN
     colon := pg_catalog.strpos($1, ':');
     IF colon > 0 THEN
         namespace_name := pg_catalog.left($1, colon - 1); tag_title := pg_catalog.substr($1, colon + 1);
-        IF namespace_name = '' OR tag_title = '' OR pg_catalog.strpos(tag_title, ':') > 0 THEN
-            RAISE EXCEPTION 'Pass a tag name or namespace:tag with nonempty parts and at most one colon';
+        -- The name splits at its first colon; the tag part may hold more.
+        IF namespace_name = '' OR tag_title = '' THEN
+            RAISE EXCEPTION 'Pass a tag name or namespace:tag with nonempty parts';
         END IF;
         PERFORM pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended('core.tag.namespace:' || namespace_name, 0));
         SELECT a.record INTO namespace_id FROM core.alias AS a WHERE a.scheme = 'tag' AND a.value = namespace_name || ':';

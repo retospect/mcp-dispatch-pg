@@ -5,6 +5,9 @@
 - A link type's endpoint restriction is met by a record's own type or by the
   type of its root. `0006_link_alias.sql` changed in place: a database migrated
   by an earlier pre-release is rebuilt, not upgraded.
+- A tag name splits at its first colon; the tag part may hold further colons
+  (`alert-source:budget:quota` is the tag `budget:quota` in `alert-source`).
+  `0007_tag.sql` changed in place.
 
 ## 0.1.0a3
 
