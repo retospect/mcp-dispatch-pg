@@ -240,16 +240,25 @@ selected newest first, breaking ties by descending link id. Each neighbourhood
 is displayed with ancestors from the top, then the starting record among its
 siblings in document order, children in order, remaining tree neighbours,
 then linked records by step and link type. Each record appears once per
-neighbourhood. On step 0, `omitted` counts eligible records excluded by the
-limit; it is zero on other rows and outside fisheye. `step`, `near` and `via`
-are None outside fisheye. Attention marks only the distinct step-0 records.
+neighbourhood. On step 0, `omitted` counts distinct live records one step from
+the focus that are absent from the answer, including its ancestor chain; more
+distant records are not counted. The count ignores group restrictions, so it
+is an upper bound when groups restrict reading. It is zero on other rows and
+outside fisheye. `step`, `near` and `via` are None outside fisheye. Attention marks only the distinct step-0 records.
 `find(view="fisheye")` is refused; pass the found ids to `get`.
 
-The walk is one SQL call with one materialized membership set and deduplicated
-breadth-first frontiers. Exact omission counts require inspecting all reachable
-records through the requested depth: the output limit is not a scan budget.
-A start with 10,000 siblings or 5,000 links scans those indexed neighbours and
-expands each distinct reachable record at most once, without enumerating paths.
+The walk is one SQL call with one materialized membership set and a single
+batch readability check per step. Each expanded record contributes at most
+`limit` children by position and the newest `limit` resolved links in each
+direction. The focus contributes up to `limit` siblings on each side by
+position, plus its ancestor chain. These windows are taken before readability
+checks and replacement following; hidden, retired or duplicate endpoints can
+leave fewer records than the limit. Each frontier keeps only records that fit
+in the answer; expansion stops once the answer is full. A step with `f` records
+in its frontier examines at most `f * (3 * limit + 1)` edge candidates, plus the
+initial sibling windows and ancestor chain. Exact omission counts run separately
+as a server-side aggregate over all immediate neighbours: checking live
+successors and deduplicating endpoints still requires scanning their metadata.
 Only the selected records' projected content crosses the connection.
 Nonempty `get`, including fisheye, uses five batch statements (resolve, read,
 type codes, tags, state); unranked `find` uses four. Blob bytes add one and a mark
