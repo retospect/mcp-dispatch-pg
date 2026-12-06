@@ -16,9 +16,11 @@ type Data = JSON | Jsonb
 
 
 class Conflict(psycopg.DatabaseError):
-    """PDC01: read the current record and merge before retrying the write."""
+    """PDC01; file conflicts also expose the name and present blob key."""
 
     sqlstate = "PDC01"
+    name: str | None = None
+    present: bytes | None = None
 
 
 def _jsonb_text(value: JSON) -> str:
@@ -90,14 +92,34 @@ def record_hash(
     return hashlib.sha256(framed).digest()
 
 
-def _call(connection: Connection[Any], query: str, values: Sequence[Any]) -> Any:
+def _call(
+    connection: Connection[Any],
+    query: str,
+    values: Sequence[Any],
+    *,
+    conflict_name: str | None = None,
+) -> Any:
     try:
         row = connection.execute(query, values).fetchone()
     except psycopg.Error as error:
         if error.sqlstate == Conflict.sqlstate:
-            raise Conflict(
+            conflict = Conflict(
                 "Record conflict: read the current record and merge before retrying"
-            ) from error
+                if conflict_name is None
+                else f"File conflict for {conflict_name!r}: read the present blob and retry with its key"
+            )
+            if conflict_name is not None:
+                detail = error.diag.message_detail
+                if detail == "none" or (
+                    detail is not None
+                    and len(detail) == 64
+                    and all(char in "0123456789abcdef" for char in detail)
+                ):
+                    conflict.name = conflict_name
+                    conflict.present = (
+                        None if detail == "none" else bytes.fromhex(detail)
+                    )
+            raise conflict from error
         raise
     assert row is not None
     return row[0]

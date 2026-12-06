@@ -22,9 +22,8 @@ BEGIN
 END;
 $$;
 
--- Helpers never change record content. Public writers take the same table lock
--- first, avoiding hierarchy phantoms and lock upgrades between nested calls.
--- This deliberately serializes writers until the caller ends its transaction.
+-- Helpers centralize actor, placement, work and event rules without writing
+-- record content. Placement checks share-lock the root and parent.
 CREATE FUNCTION core._record_actor(actor text) RETURNS void
 LANGUAGE plpgsql SECURITY INVOKER AS $$
 BEGIN
@@ -297,8 +296,8 @@ BEGIN
     PERFORM core._record_actor($2);
     SELECT r.* INTO old FROM core.record AS r WHERE r.id = $1 FOR UPDATE;
     IF NOT FOUND THEN RAISE EXCEPTION 'Pass an existing record id to move'; END IF;
-    IF old.retired_at IS NOT NULL OR old.version THEN
-        RAISE EXCEPTION 'Restore the record before moving; version rows cannot be moved';
+    IF old.version THEN
+        RAISE EXCEPTION 'Move the non-version record instead; version rows cannot be moved';
     END IF;
     IF EXISTS (SELECT 1 FROM pg_catalog.unnest($7) AS c(field)
         WHERE c.field IS NULL OR c.field NOT IN ('root', 'parent', 'pos', 'owner')) THEN

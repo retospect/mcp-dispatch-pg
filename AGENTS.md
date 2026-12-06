@@ -23,6 +23,7 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - `src/mcp_dispatch_pg/work.py`: typed queue wrappers using the caller's transaction.
 - `src/mcp_dispatch_pg/record.py`: typed record and purge writers, conflict mapping and content hash.
 - `src/mcp_dispatch_pg/blob.py`: immutable blob storage and collection wrappers.
+- `src/mcp_dispatch_pg/file.py`: named blob states, optimistic writes and version/prefix readers.
 - `src/mcp_dispatch_pg/link.py`: link normalization, note and removal wrappers.
 - `src/mcp_dispatch_pg/alias.py`: alias writers and waiting-link resolution wrappers.
 - `src/mcp_dispatch_pg/tag.py`: tag identities, namespace policy, tagging and expiry wrappers.
@@ -46,6 +47,7 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - Keep dependencies to psycopg and psycopg-pool. Python 3.12+, ruff and mypy clean.
 - Queue changes go through core.work_put/claim/renew/done/fail; wrappers own no transaction or retry loop.
 - Record changes go through core.put/edit/patch/move/retire/restore/replace/commit/blank/purge/purge_retired.
+- Named files go through core.file_set (which uses the record and alias writers); file types must keep history. Removals clear the blob and keep the record and alias.
 - Blob, link, alias and tagging changes go only through their core.blob_*, core.link_*, core.alias_* and core.tag* / core.untag functions; no other caller writes those tables.
 - Derived, state, attention and anchor changes go through core.summary_put/keyword_put/embedding_put, core.state_put/state_remove, core.attend and core.anchor_* only.
 - Allocate sibling positions through core.pos_after/pos_last and place the row in the same READ COMMITTED transaction.

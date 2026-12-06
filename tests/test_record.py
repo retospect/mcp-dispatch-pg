@@ -1293,11 +1293,86 @@ def test_commit_refuses_a_short_base_hash_and_keeps_the_draft(connection):
     assert snapshot(connection) == before
 
 
-def test_move_refuses_a_retired_row(connection):
+def test_move_accepts_a_retired_row_and_preserves_its_retirement(connection):
     id = new(connection)
     retire(connection, ids=[id], actor="writer")
-    with pytest.raises(psycopg.errors.RaiseException, match="Restore"):
-        move(connection, id=id, actor="editor", pos=1)
+    before = row(connection, id)
+    assert move(connection, id=id, actor="editor", pos=1)
+    assert row(connection, id) == before | {"pos": 1}
+
+
+@pytest.mark.parametrize(
+    "placement",
+    [
+        "missing-root",
+        "retired-root",
+        "piece-root",
+        "version-root",
+        "self-root",
+        "retired-parent",
+        "wrong-parent",
+        "type",
+    ],
+)
+def test_a_retired_move_checks_the_new_placement_as_for_a_live_row(
+    connection, placement
+):
+    root = new(connection)
+    id = new(connection, type="piece", root=root)
+    retire(connection, ids=[id], actor="writer")
+    args = {}
+    if placement == "missing-root":
+        args = {"root": 999999}
+    elif placement == "retired-root":
+        target = new(connection)
+        retire(connection, ids=[target], actor="writer")
+        args = {"root": target}
+    elif placement == "piece-root":
+        args = {"root": new(connection, type="piece", root=root)}
+    elif placement == "version-root":
+        edit(connection, id=root, actor="editor", text="changed")
+        args = {"root": versions(connection, root)[0][0]["id"]}
+    elif placement == "self-root":
+        args = {"root": id}
+    elif placement == "retired-parent":
+        parent = new(connection, type="piece", root=root)
+        retire(connection, ids=[parent], actor="writer")
+        args = {"parent": parent}
+    elif placement == "wrong-parent":
+        other = new(connection)
+        args = {"parent": new(connection, type="piece", root=other)}
+    else:
+        args = {"root": new(connection, type="free")}
+    before = snapshot(connection)
+    with pytest.raises(psycopg.errors.RaiseException), connection.transaction():
+        move(connection, id=id, actor="editor", **args)
+    assert snapshot(connection) == before
+
+
+def test_moving_a_retired_row_to_a_live_place_preserves_its_content_and_history(
+    connection,
+):
+    old_root, new_root = new(connection), new(connection)
+    id = new(connection, type="piece", root=old_root, text="first")
+    edit(connection, id=id, actor="editor", text="second")
+    retire(connection, ids=[old_root], actor="writer")
+    before, history = row(connection, id), versions(connection, id)
+    assert move(connection, id=id, actor="editor", root=new_root)
+    assert row(connection, id) == before | {"root": new_root}
+    assert versions(connection, id) == history
+
+
+def test_a_version_row_still_cannot_be_moved(connection):
+    id = new(connection, text="first")
+    edit(connection, id=id, actor="editor", text="second")
+    version = versions(connection, id)[0][0]["id"]
+    before = snapshot(connection)
+    with (
+        pytest.raises(psycopg.Error, match="version rows cannot be moved"),
+        connection.transaction(),
+    ):
+        move(connection, id=version, actor="editor", pos=2)
+    assert snapshot(connection) == before
 
 
 def test_blank_refuses_a_live_contained_row_that_was_restored_separately(connection):

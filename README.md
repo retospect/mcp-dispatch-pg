@@ -155,8 +155,9 @@ are volatile invoker functions. Helpers beginning `_record_` do not write
 - `move` changes only root, parent, position and owner; NULL leaves each alone,
   with those four names accepted in `clear`. Supplying and clearing the same
   field is refused. Placement checks match `put`, also refusing self-reference
-  and parent cycles. Retired/version rows cannot move. A root change is refused
-  while non-version rows depend on the moved row as root or parent: move those
+  and parent cycles. Retired non-version rows can move and keep their retirement;
+  the new root and parent must still be live. Version rows cannot move. A root
+  change is refused while non-version rows depend on the moved row as root or parent: move those
   rows first. Only the moved row's vectors change root and containing type;
   historical versions retain their old placement. No-op moves write nothing.
   Moves preserve hash, tokens, content editor/time, versions and work. A thing
@@ -297,6 +298,94 @@ Actor/type/root/blob lookups and foreign-key locks do not insert registry rows.
 Without a note a paragraph has no event. With a note it adds one event row, its
 identity allocation and two index entries (primary key and record index; no run
 index entry). Large values can also require PostgreSQL's ordinary TOAST storage.
+
+## Named files and versions
+
+`mcp_dispatch_pg.file` provides `file_set`, `file_id`, `file_versions` and
+`file_names`, with a connection first and keyword-only Python arguments.
+Register the actor and a type with `history=true` before writing; the default
+type is `file`. No registry rows are shipped. Every file's content is a blob key,
+including when its bytes happen to hold JSON. Put the bytes through `blob_put`
+first; `file_set` accepts that existing key or NULL to remove the content.
+
+```text
+core.file_set(name text, actor text, blob bytea, expect bytea=NULL,
+              unchecked boolean=false, root bigint=NULL, type text='file') -> bigint
+core.file_id(name text) -> bigint
+core.file_versions(name text) -> table(blob bytea, at timestamptz, by text)
+core.file_names(prefix text='') -> setof text
+```
+
+A name is any nonempty text, compared by bytes; the package assigns no path or
+extension rules. A host supplies its own namespace prefix. One name has one
+non-version record with its name as title, NULL text/data and an alias of scheme
+`file`. Removal keeps that record and alias, clears its blob and does not retire
+it. Even a first removal creates a NULL state. Repeating the present content
+creates no content edit, history, work or event. Writing an earlier blob again
+creates another state without copying the blob bytes.
+
+Unless `unchecked=true`, the present blob must equal `expect`. NULL means no
+content, whether never written or removed. The check runs even for an unchanged
+blob and before any move, restoration or write. A mismatch raises **PDC01** with
+the name in its message and the present blob's hex key (or `none`) in DETAIL.
+The Python wrapper raises the existing `record.Conflict`; `name` and `present`
+expose those file details (`present=None` for no content). Other record conflicts
+leave those attributes NULL. Catch conflicts outside a caller-owned savepoint.
+
+`root` is the desired containing thing; NULL means rootless, including on an
+existing file. A changed root uses `move` and clears any old parent. A retired
+file moves first if necessary, then uses `restore`, then `edit`; its previous
+states remain available. Moves and restoration still happen when content is
+unchanged. Ordinary placement checks apply: a retired container must be restored
+or a different live root supplied. Existing file aliases must point at a
+non-version record of the supplied history type, with matching title and NULL
+text/data; repair an inconsistent alias or record before writing through it.
+
+`file_id` returns the id even for removed or retired files, or NULL if unknown.
+`file_versions` returns Python `(blob, at, by)` tuples, newest first: the current
+row and its version rows, including NULL removal states. Times and actors come
+from content editing, falling back to creation. Equal times put the current row
+first and then version ids descending. Retirement does not filter reads.
+Missing names have no versions. `file_names` returns names with nonnull blobs,
+including retired records, in byte order. Prefixes match literally, including
+`%`, `_` and backslash. Alias values use `COLLATE "C"`; the listing bounds a range
+of the `(scheme, value)` primary key. SQL NULL names in readers return missing
+results, and a NULL prefix returns no names.
+
+For several changes with one timestamp, send **one statement over arrays**, in
+the caller's transaction. These arrays must have equal lengths; ordinal order
+also defines repeated writes to one name. Each expectation is checked immediately
+before its write; a conflict rolls the whole statement back. For example, with
+`first_blob` and `second_blob` already stored:
+
+```python
+with connection.transaction():
+    ids = connection.execute(
+        """SELECT core.file_set(c.name, %s, c.blob, c.expect)
+        FROM ROWS FROM (pg_catalog.unnest(%s::text[]),
+                        pg_catalog.unnest(%s::bytea[]),
+                        pg_catalog.unnest(%s::bytea[]))
+             WITH ORDINALITY AS c(name, blob, expect, ord)
+        ORDER BY c.ord""",
+        ("writer", ["design/a", "design/b"], [first_blob, second_blob], [None, None]),
+    ).fetchall()
+```
+
+The writer is volatile; the three readers are stable. All run as security
+invokers with function-local `search_path=pg_catalog`, leaving the caller's path
+unchanged. They own no transaction or retry loop. `file_set` refuses REPEATABLE
+READ, like the alias writer; use READ COMMITTED or handle serialization failures
+at SERIALIZABLE. It takes the alias writer's transaction advisory lock for
+`file:NAME` before lookup, then the existing record `FOR UPDATE`, and the locks
+of nested `put`/`alias_put` or `move`/`restore`/`edit` calls. Those include container
+`FOR SHARE` locks, ordinary foreign-key locks and work/event writes. Waiting-link
+resolution on a new alias uses its ordinary link/type locks. Two first writers
+of one name serialize before lookup; a checked loser gets a conflict. Different
+names share no name lock, though shared records or containers can still make
+writers wait. No file function takes an explicit whole-table lock. Readers take
+no row or advisory locks. The immutable `_file_prefix_end(text)` helper takes no
+locks and computes an exclusive UTF-8 upper bound; an empty prefix or a prefix
+of only maximum code points has no finite upper bound.
 
 ## Blobs, links, aliases and tags
 

@@ -2,6 +2,11 @@
 
 ## 0.1.0.dev0
 
+- Add named file writes with blob-key conflicts, removal states and version/prefix readers.
+- Compare alias values by bytes for literal prefix index ranges.
+- Allow moving retired non-version records with the ordinary placement checks.
+- Add typed file wrappers, conflict name/present attributes and isolated behavior/concurrency tests.
+
 - Add hash-guarded summary, keyword and embedding writers with prerequisite work routing.
 - Add state upsert/removal and ordered batch attention stamps.
 - Add sibling position allocation with group serialization and quiet renumbering.

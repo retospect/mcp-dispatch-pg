@@ -120,7 +120,7 @@ CREATE INDEX link_dst_type_idx ON core.link (dst, type);
 
 CREATE TABLE core.alias (
     scheme text NOT NULL,
-    value text NOT NULL,
+    value text COLLATE "C" NOT NULL,
     record bigint NOT NULL REFERENCES core.record (id),
     PRIMARY KEY (scheme, value)
 );
