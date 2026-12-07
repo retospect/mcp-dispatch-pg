@@ -58,6 +58,7 @@ class Tag:
 
     set_at and set_by are when and by whom the tagging was set. Adding a tag a
     record already carries keeps them; an expired tagging set again gets new ones.
+    They are None only on a Tag a host builds without them.
     """
 
     record: int
@@ -65,8 +66,8 @@ class Tag:
     tag: int
     value: str
     expires_at: datetime | None
-    set_at: datetime
-    set_by: str
+    set_at: datetime | None = None
+    set_by: str | None = None
 
 
 @dataclass(frozen=True)

@@ -100,7 +100,7 @@ class Tagging:
 
 
 @dataclass(frozen=True)
-class Hop:
+class TreeHop:
     """A record reached by a tree walk over record.parent.
 
     depth 0 marks a readable start (source None); otherwise source is the

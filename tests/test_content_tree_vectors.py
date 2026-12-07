@@ -2,7 +2,7 @@
 
 import pytest
 
-from mcp_dispatch_pg import Content, Hop, Vector
+from mcp_dispatch_pg import Content, TreeHop, Vector
 from mcp_dispatch_pg.derived import derive
 
 
@@ -18,9 +18,13 @@ def chain(api, n, owners=None):
 def test_tree_walks_up_to_the_depth_bound_with_the_record_reached_from(content):
     api = Content(content, actor="writer")
     a, b, c, d = chain(api, 4)
-    assert api.tree(d, depth=2) == [Hop(d, 0, None), Hop(c, 1, d), Hop(b, 2, c)]
+    assert api.tree(d, depth=2) == [
+        TreeHop(d, 0, None),
+        TreeHop(c, 1, d),
+        TreeHop(b, 2, c),
+    ]
     assert [h.id for h in api.tree(d, depth=64)] == [d, c, b, a]
-    assert api.tree(a) == [Hop(a, 0, None)]
+    assert api.tree(a) == [TreeHop(a, 0, None)]
 
 
 def test_tree_walks_down_breadth_first_once_per_record(content):
@@ -32,10 +36,10 @@ def test_tree_walks_down_breadth_first_once_per_record(content):
     piece = api.put("piece", under=root).id
     rows = api.tree(root, down=True, depth=3)
     assert rows == [
-        Hop(root, 0, None),
-        Hop(left, 1, root),
-        Hop(right, 1, root),
-        Hop(leaf, 2, left),
+        TreeHop(root, 0, None),
+        TreeHop(left, 1, root),
+        TreeHop(right, 1, root),
+        TreeHop(leaf, 2, left),
     ]
     assert piece not in [h.id for h in rows]
     shared = api.tree([left, root], down=True, depth=2)
@@ -71,7 +75,7 @@ def test_unreadable_and_retired_records_cut_the_walk(grouped):
 def test_tree_omits_missing_starts_and_validates_its_arguments(content):
     api = Content(content, actor="writer")
     (a,) = chain(api, 1)
-    assert api.tree([10**9, a]) == [Hop(a, 0, None)]
+    assert api.tree([10**9, a]) == [TreeHop(a, 0, None)]
     for kwargs, message in (
         ({"depth": 0}, "depth between 1 and 64"),
         ({"depth": 65}, "depth between 1 and 64"),
@@ -90,6 +94,11 @@ def test_tree_refuses_a_walk_past_its_cap(content):
         content.execute(
             "SELECT * FROM core._tree(%s::bigint[], true, 5, NULL, NULL, 3)", ([root],)
         ).fetchall()
+    walked = content.execute(
+        "SELECT count(*) FROM core._tree(%s::bigint[], true, 5, NULL, NULL, 4)",
+        ([root],),
+    ).fetchone()
+    assert walked == (4,)
 
 
 @pytest.fixture

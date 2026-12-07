@@ -51,7 +51,7 @@ the role must have CREATEDB and extension creation privileges, with pgvector ava
 - One way to do a thing. An error says what the caller should change.
 - Keep dependencies to psycopg and psycopg-pool. Python 3.12+, ruff and mypy clean.
 - A new public function needs the owner's word; the literal in tests/test_surface.py is the gate.
-- Hosts use the 24 public SQL verbs and their matching Python wrappers; every other function is a private part.
+- Hosts use the 27 public SQL verbs and their matching Python wrappers; every other function is a private part.
 - Queue parts use core._work_put/work_take/_work_renew/work_done/_work_fail; wrappers own no transaction or retry loop.
 - Record parts use core.put/edit/_patch/_move/retire/restore/_replace/_commit/_blank/purge/_purge_retired.
 - Named files use core._file_set through record and alias writers; file types keep history. Removals clear the blob and keep the record and alias.

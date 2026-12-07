@@ -10,18 +10,20 @@
   every added tag, new or already carried, `None` clears it, and `KEEP` (the
   default) behaves as before. Changing an expiry keeps the set time. The private
   `core._tag_expiry` does the clearing.
-- Add `Content.lock(ids)`: row locks with `FOR UPDATE SKIP LOCKED` for the
-  caller's transaction, returning the locked ids; rows another transaction holds
-  are skipped. `wait=True` takes `FOR UPDATE` and waits for holders instead.
-  Rows are locked in ascending id order. Autocommit connections are refused.
-  The private `core._lock` backs it.
+- Add `Content.lock(ids)`: `FOR NO KEY UPDATE` row locks on records and their
+  containing things for the caller's transaction, returning the locked ids;
+  records another transaction holds are skipped. `wait=True` waits for holders
+  instead, locking records and things in ascending id order as the writers do.
+  Foreign-key inserts that name a locked record do not wait. Readability is
+  checked before anything is locked. Autocommit connections are refused. The
+  private `core._lock` backs it.
 - `core.tag` sets an expired tagging that the sweep has not removed again as a
   new tagging, with a new set time, setter and expiry, and counts it as changed.
   Before, the expired row stayed and the tag stayed invisible unless the call
   gave a new expiry.
 - Add `Content.tree(ids, *, down=False, depth=1)`: a breadth-first walk over
   `record.parent`, up to ancestors or down to descendants, depth 1–64, as
-  frozen `Hop(id, depth, source)` results. Retired, version and unreadable
+  frozen `TreeHop(id, depth, source)` results. Retired, version and unreadable
   records cut the walk; more than 10,000 reached records are refused. The
   private `core._tree` backs it.
 - Add `Content.vectors(ids, *, embedder=None, part=None, values=True)`: stored
@@ -30,6 +32,11 @@
   private `core._vectors` backs it.
 - Migrations `0024_tag_time_lock.sql` and `0025_tree_vectors.sql`. The public
   SQL surface is unchanged (27 functions); `Content` has eighteen operations.
+- `read.Tag.set_at` and `set_by` default to None for hosts that construct Tag.
+- Deploy order: migrate first, then install 0.2.0. Version 0.2.0 on a database
+  without 0024 fails `read.tags_of`, and with it every `Content` read that
+  fills `Record.tags`, because it asks `core._tags_of` for `set_at` and
+  `set_by`. Version 0.1.1 keeps working on a migrated database.
 
 ## 0.1.1
 

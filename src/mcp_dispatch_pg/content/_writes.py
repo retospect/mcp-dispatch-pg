@@ -330,11 +330,13 @@ class _Writes(_Context):
     def lock(self, ids: int | Sequence[int], *, wait: bool = False) -> list[int]:
         """Lock records until the caller's transaction ends.
 
-        Without wait, records another transaction holds are skipped; with
-        wait, the call waits for them (subject to lock_timeout) and locks all.
-        The result is the locked ids in input order. Rows are locked in
-        ascending id order. Only the given rows are locked, not their
-        containing things. Missing or unreadable records raise and lock nothing.
+        Each record and its containing thing are locked FOR NO KEY UPDATE.
+        Without wait, a record is skipped when another transaction holds a
+        conflicting lock on it or its thing; foreign-key references do not
+        conflict. With wait, the call locks records and things in ascending
+        id order, as the writers do, and waits (subject to lock_timeout). The
+        result is the locked ids in input order. Missing, unreadable or
+        version records raise before anything is locked or waited for.
         """
         if not isinstance(wait, bool):
             raise ValueError("Pass true or false for wait")

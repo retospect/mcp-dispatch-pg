@@ -12,7 +12,7 @@ from .. import state as state_values
 from ..read import LinkType
 from ..record import JSON
 from ._base import _Context, _ids, _mark, _texts
-from ._types import Change, Cursor, Hop, Link, Record, Tagging, Vector
+from ._types import Change, Cursor, Link, Record, Tagging, TreeHop, Vector
 
 
 def _view(view: str, *, fisheye: bool = False) -> None:
@@ -375,22 +375,27 @@ class _Reads(_Context):
         namespace is the empty string.
         """
         with self._scope():
-            return [
+            rows = read.tags_of(
+                self._connection,
+                ids=_ids(ids),
+                namespaces=_texts(namespaces),
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+        taggings = []
+        for t in rows:
+            # core._tags_of fills both; only a host-built Tag lacks them.
+            assert t.set_at is not None and t.set_by is not None
+            taggings.append(
                 Tagging(
                     t.record, t.value, t.namespace, t.set_at, t.set_by, t.expires_at
                 )
-                for t in read.tags_of(
-                    self._connection,
-                    ids=_ids(ids),
-                    namespaces=_texts(namespaces),
-                    viewer=self._viewer,
-                    groups=self._groups,
-                )
-            ]
+            )
+        return taggings
 
     def tree(
         self, ids: int | Sequence[int], *, down: bool = False, depth: int = 1
-    ) -> list[Hop]:
+    ) -> list[TreeHop]:
         """Walk record.parent up to ancestors or, with down, to descendants.
 
         Breadth first from the readable live starts, each record once at its
@@ -417,7 +422,7 @@ class _Reads(_Context):
                 raise ValueError(
                     error.diag.message_primary or "Narrow the tree walk"
                 ) from None
-        return [Hop(*row) for row in rows]
+        return [TreeHop(*row) for row in rows]
 
     def vectors(
         self,

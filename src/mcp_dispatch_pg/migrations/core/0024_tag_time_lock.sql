@@ -90,33 +90,57 @@ BEGIN
 END;
 $$;
 
--- Lock readable records for the caller's transaction, in ascending id order. Without wait,
--- rows another transaction holds are skipped; with wait, the call waits for them.
--- Returns every readable asked record and whether it was locked.
+-- Lock readable records and their containing things for the caller's transaction with
+-- FOR NO KEY UPDATE, which conflicts with every core writer but not with foreign-key
+-- references (events, state, attention, work). Readability is checked first: if any asked
+-- id is missing, unreadable or a version, nothing is locked and every row says unlocked.
+-- With wait, records and things are locked together in ascending id order, as
+-- core._content_lock locks them, and the call waits. Without wait, things are taken first
+-- with SKIP LOCKED, then the pieces whose thing was taken; a record counts as locked only
+-- when it and its thing were both taken. Returns every readable asked record.
 CREATE FUNCTION core._lock(ids bigint[], viewer text, groups bigint[], wait boolean DEFAULT false)
 RETURNS TABLE (id bigint, locked boolean)
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
-DECLARE allowed bigint[]; taken bigint[];
+DECLARE asked bigint[]; allowed bigint[]; subjects bigint[]; roots bigint[];
+    actual_roots bigint[]; taken bigint[] := '{}'::bigint[];
 BEGIN
     PERFORM core._record_ids($1);
     IF $4 IS NULL THEN
         RAISE EXCEPTION 'Pass true or false for wait' USING ERRCODE = '22023';
     END IF;
-    allowed := core._readable_groups($1, $2, $3);
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT u.id), '{}'::bigint[]) INTO asked
+    FROM pg_catalog.unnest($1) AS u(id);
+    allowed := core._readable_groups(asked, $2, $3);
+    SELECT COALESCE(pg_catalog.array_agg(r.id ORDER BY r.id), '{}'::bigint[]),
+        COALESCE(pg_catalog.array_agg(DISTINCT r.root ORDER BY r.root) FILTER (WHERE r.root IS NOT NULL), '{}'::bigint[])
+    INTO subjects, roots
+    FROM core.record AS r WHERE r.id = ANY(allowed) AND NOT r.version;
+    IF pg_catalog.cardinality(subjects) <> pg_catalog.cardinality(asked) THEN
+        RETURN QUERY SELECT s.id, false FROM pg_catalog.unnest(subjects) AS s(id) ORDER BY s.id;
+        RETURN;
+    END IF;
     IF $4 THEN
-        SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]) INTO taken FROM (
-            SELECT r.id FROM core.record AS r
-            WHERE r.id = ANY(allowed) AND NOT r.version
-            ORDER BY r.id FOR UPDATE
-        ) AS s;
+        PERFORM r.id FROM core.record AS r WHERE r.id = ANY(subjects || roots)
+            ORDER BY r.id FOR NO KEY UPDATE;
+        taken := subjects || roots;
     ELSE
         SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]) INTO taken FROM (
             SELECT r.id FROM core.record AS r
-            WHERE r.id = ANY(allowed) AND NOT r.version
-            ORDER BY r.id FOR UPDATE SKIP LOCKED
+            WHERE r.id = ANY(subjects || roots) AND r.root IS NULL
+            ORDER BY r.id FOR NO KEY UPDATE SKIP LOCKED
         ) AS s;
+        taken := taken || (SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]) FROM (
+            SELECT r.id FROM core.record AS r
+            WHERE r.id = ANY(subjects) AND r.root = ANY(taken)
+            ORDER BY r.id FOR NO KEY UPDATE SKIP LOCKED
+        ) AS s);
     END IF;
-    RETURN QUERY SELECT r.id, r.id = ANY(taken) FROM core.record AS r
-        WHERE r.id = ANY(allowed) AND NOT r.version ORDER BY r.id;
+    SELECT COALESCE(pg_catalog.array_agg(DISTINCT r.root ORDER BY r.root) FILTER (WHERE r.root IS NOT NULL), '{}'::bigint[])
+    INTO actual_roots FROM core.record AS r WHERE r.id = ANY(subjects);
+    IF actual_roots <> roots THEN
+        RAISE EXCEPTION 'Read the records again and retry after their placement changed';
+    END IF;
+    RETURN QUERY SELECT r.id, r.id = ANY(taken) AND (r.root IS NULL OR r.root = ANY(taken))
+        FROM core.record AS r WHERE r.id = ANY(subjects) ORDER BY r.id;
 END;
 $$;

@@ -227,7 +227,7 @@ states(key, *, id=None, prefix=False)
 - `retire` hides a batch and optionally replaces every subject with one successor.
 - `restore` brings back retired subjects and the pieces carried by their retirement.
 - `tag` removes then adds named tags across a batch, creating only added tags, and sets or clears their expiry.
-- `lock` locks records for the caller's transaction, skipping rows another transaction holds or, with `wait`, waiting for them.
+- `lock` locks records and their things for the caller's transaction, skipping records another transaction holds or, with `wait`, waiting for them.
 - `link` adds or removes an oriented link to an id or an unresolved `scheme:value` name.
 - `name` registers a name or removes it from the supplied record, refusing to remove another record's name.
 - `state` sets current JSON state, with None clearing a key and `id=None` selecting installation state.
@@ -249,7 +249,7 @@ is a new tagging, and so is an expired tagging set again before the sweep
 removed it.
 
 `tree(ids, *, down=False, depth=1)` walks `record.parent` breadth first and
-returns a frozen `Hop(id, depth, source)` per record reached, each once at its
+returns a frozen `TreeHop(id, depth, source)` per record reached, each once at its
 least depth. The readable live starts come first at depth 0 (source None), in
 input order after following one replacement hop as `get` does; then each depth
 in id order. Up follows a record's parent, so a single start's rows are its
@@ -280,18 +280,25 @@ and `KEEP` (the default) leaves an existing expiry and adds new tags without one
 `expires_at` without `add` and a naive time are refused. Expired tags drop out
 of reads at once; `tag_sweep` removes their rows later.
 
-`lock(ids)` takes a row lock (`FOR UPDATE SKIP LOCKED`) on each record that no
-other transaction holds and returns the locked ids in input order; the others
-are skipped, so the call never waits. `lock(ids, wait=True)` takes `FOR UPDATE`
-instead: it waits for every holder, subject to the session's `lock_timeout`,
-and returns all ids. Rows are locked in ascending id order, as `retire` locks
-them, so two waiting calls over overlapping ids do not deadlock each other. The locks last until the caller's
-transaction ends, and every core writer on a locked record waits for them.
-Only the given rows are locked, not their containing things. Missing,
-unreadable and version records raise PermissionError and leave nothing locked.
-An autocommit connection is refused, because its transaction would end, and
-release the lock, inside the call. A claim reads candidates, locks them, then
-reads them again under the lock before it decides.
+`lock(ids)` locks each record and its containing thing with `FOR NO KEY UPDATE`
+until the caller's transaction ends, and returns the locked ids in input order.
+Without `wait` it never waits: it skips a record when another open transaction
+holds a conflicting lock on it or on its thing. Those are another `lock` call,
+any core writer that changes or retires it, and the `FOR SHARE` that `put` and
+`move` hold on a thing while they place a row under it. A foreign-key reference
+(an event, state, attention or work row naming the record) takes only a key
+share lock, which neither blocks a `lock` nor makes it skip. A thing taken for
+a piece that was then skipped stays locked until the transaction ends.
+`lock(ids, wait=True)` waits for every holder, subject to the session's
+`lock_timeout`, and returns all ids. It locks records and things together in
+ascending id order, as `edit`, `retire` and the other writers lock them, so a
+`lock` followed by an `edit` of the same record does not deadlock against
+another writer. Every core writer on a locked record or under a locked thing
+waits until the transaction ends. Readability is checked before anything is
+locked: missing, unreadable and version records raise PermissionError, lock
+nothing and never wait. An autocommit connection is refused, because its
+transaction would end, and release the lock, inside the call. A claim reads
+candidates, locks them, then reads them again under the lock before it decides.
 
 `states(key, *, id=None, prefix=False)` returns a dict of key/value pairs for
 installation state or for one record selected by number, type-code handle or
@@ -747,9 +754,12 @@ other at once end in a deadlock that PostgreSQL resolves by failing one.
 The wrappers have no deadlock or serialization retry policy.
 
 `Content.lock` (the private `core._lock(ids, viewer, groups, wait=false)`) takes
-`FOR UPDATE SKIP LOCKED` on the given readable non-version rows in ascending id
-order and never waits; with `wait` it takes `FOR UPDATE` and waits. Until the caller's transaction ends, every writer that locks one of
-those rows waits, including a `put` or `move` under a locked thing.
+`FOR NO KEY UPDATE` on the given readable non-version rows and their roots. With
+`wait` it locks them together in ascending id order and waits; without, it takes
+roots first, then pieces whose root it took, both `SKIP LOCKED`, and never
+waits. Until the caller's transaction ends, every writer that locks one of
+those rows waits, including a `put` or `move` under a locked thing. Inserts that
+only reference a locked row through a foreign key do not wait.
 
 Explicit locks and subsequent writes are:
 

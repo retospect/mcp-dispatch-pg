@@ -1,6 +1,7 @@
-"""Tag set times, expiry through Content.tag, and locks that never wait."""
+"""Tag set times, expiry through Content.tag, and record locks."""
 
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import psycopg
@@ -9,6 +10,7 @@ import pytest
 from mcp_dispatch_pg import KEEP, Content, Tagging
 from mcp_dispatch_pg.read import tags_of
 from mcp_dispatch_pg.tag import tag, tag_id, tag_namespace
+from tests.content import new
 
 
 def _now(connection):
@@ -224,3 +226,65 @@ def test_lock_with_wait_keeps_the_refusals(grouped, address):
         assert Content(second, actor="writer").lock(mine) == [mine]
     with pytest.raises(ValueError, match="autocommit"):
         Content(grouped, actor="writer").lock(mine, wait=True)
+
+
+def test_lock_then_edit_of_a_piece_does_not_deadlock_another_writer(content, address):
+    root = new(content, title="thing")
+    piece = new(content, type="piece", root=root)
+    errors: list[BaseException] = []
+    with psycopg.connect(address) as first:
+        api = Content(first, actor="writer")
+        assert api.lock(piece) == [piece]
+
+        def edit_in_b():
+            try:
+                with psycopg.connect(address) as second:
+                    second.execute("SET lock_timeout = '10s'")
+                    Content(second, actor="writer").edit(piece, title="b")
+            except BaseException as error:
+                errors.append(error)
+
+        thread = threading.Thread(target=edit_in_b)
+        thread.start()
+        time.sleep(0.3)
+        api.edit(piece, title="a")
+        time.sleep(1.5)  # past deadlock_timeout, so a cycle would be found
+        first.commit()
+        thread.join(10)
+    assert errors == []
+    (row,) = Content(content, actor="writer").get(piece)
+    assert row.title == "b"
+
+
+def test_lock_locks_the_containing_thing_too(content, address):
+    root = new(content, title="thing")
+    piece = new(content, type="piece", root=root)
+    with psycopg.connect(address) as first, psycopg.connect(address) as second:
+        assert Content(first, actor="writer").lock(piece) == [piece]
+        assert Content(second, actor="writer").lock([root, piece]) == []
+        second.rollback()
+        first.rollback()
+        assert Content(second, actor="writer").lock(piece) == [piece]
+
+
+def test_lock_neither_blocks_nor_skips_foreign_key_references(content, address):
+    id = Content(content, actor="writer").put("note").id
+    key_share = "SELECT 1 FROM core.record WHERE id = %s FOR KEY SHARE"
+    with psycopg.connect(address) as holder, psycopg.connect(address) as other:
+        assert Content(holder, actor="writer").lock(id) == [id]
+        other.execute("SET lock_timeout = '200ms'")
+        assert other.execute(key_share, (id,)).fetchone() == (1,)
+        holder.rollback()
+        assert Content(holder, actor="writer").lock(id) == [id]
+
+
+def test_lock_with_wait_refuses_an_unreadable_record_without_waiting(grouped, address):
+    api = Content(grouped, actor="writer")
+    mine = api.put("note", owner="writer").id
+    other = api.put("note", owner="editor").id
+    with psycopg.connect(address) as holder, psycopg.connect(address) as waiter:
+        assert Content(holder, actor="writer").lock([mine, other]) == [mine, other]
+        waiter.execute("SET lock_timeout = '200ms'")
+        viewer = Content(waiter, actor="writer", viewer="writer", groups=[])
+        with pytest.raises(PermissionError, match="readable"):
+            viewer.lock([mine, other], wait=True)

@@ -9,11 +9,11 @@ from .content import (
     Content,
     Embed,
     EmbedFailed,
-    Hop,
     Link,
     LinkType,
     Record,
     Tagging,
+    TreeHop,
     Vector,
 )
 from .migrate import MigrationError, Module, Runner
@@ -29,10 +29,10 @@ __all__ += [
     "Content",
     "Embed",
     "EmbedFailed",
-    "Hop",
     "Link",
     "LinkType",
     "Record",
     "Tagging",
+    "TreeHop",
     "Vector",
 ]
