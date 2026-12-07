@@ -12,8 +12,9 @@
   `core._tag_expiry` does the clearing.
 - Add `Content.lock(ids)`: row locks with `FOR UPDATE SKIP LOCKED` for the
   caller's transaction, returning the locked ids; rows another transaction holds
-  are skipped. Autocommit connections are refused. The private `core._lock`
-  backs it.
+  are skipped. `wait=True` takes `FOR UPDATE` and waits for holders instead.
+  Rows are locked in ascending id order. Autocommit connections are refused.
+  The private `core._lock` backs it.
 - `core.tag` sets an expired tagging that the sweep has not removed again as a
   new tagging, with a new set time, setter and expiry, and counts it as changed.
   Before, the expired row stayed and the tag stayed invisible unless the call

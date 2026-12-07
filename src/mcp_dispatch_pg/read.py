@@ -412,10 +412,11 @@ def _content_try_lock(
     ids: Sequence[int],
     viewer: str | None,
     groups: Sequence[int] | None,
+    wait: bool = False,
 ) -> dict[int, bool]:
     rows = connection.execute(
-        "SELECT id, locked FROM core._lock(%s::bigint[], %s, %s::bigint[])",
-        (list(ids), viewer, _array(groups)),
+        "SELECT id, locked FROM core._lock(%s::bigint[], %s, %s::bigint[], %s)",
+        (list(ids), viewer, _array(groups), wait),
     ).fetchall()
     return {row[0]: row[1] for row in rows}
 

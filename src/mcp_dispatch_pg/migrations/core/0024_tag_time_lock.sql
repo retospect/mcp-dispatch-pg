@@ -90,20 +90,32 @@ BEGIN
 END;
 $$;
 
--- Lock readable records for the caller's transaction without waiting: rows another
--- transaction holds are skipped. Returns every readable asked record and whether it was locked.
-CREATE FUNCTION core._lock(ids bigint[], viewer text, groups bigint[])
+-- Lock readable records for the caller's transaction, in ascending id order. Without wait,
+-- rows another transaction holds are skipped; with wait, the call waits for them.
+-- Returns every readable asked record and whether it was locked.
+CREATE FUNCTION core._lock(ids bigint[], viewer text, groups bigint[], wait boolean DEFAULT false)
 RETURNS TABLE (id bigint, locked boolean)
 LANGUAGE plpgsql SECURITY INVOKER SET search_path = pg_catalog AS $$
 DECLARE allowed bigint[]; taken bigint[];
 BEGIN
     PERFORM core._record_ids($1);
+    IF $4 IS NULL THEN
+        RAISE EXCEPTION 'Pass true or false for wait' USING ERRCODE = '22023';
+    END IF;
     allowed := core._readable_groups($1, $2, $3);
-    SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]) INTO taken FROM (
-        SELECT r.id FROM core.record AS r
-        WHERE r.id = ANY(allowed) AND NOT r.version
-        ORDER BY r.id FOR UPDATE SKIP LOCKED
-    ) AS s;
+    IF $4 THEN
+        SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]) INTO taken FROM (
+            SELECT r.id FROM core.record AS r
+            WHERE r.id = ANY(allowed) AND NOT r.version
+            ORDER BY r.id FOR UPDATE
+        ) AS s;
+    ELSE
+        SELECT COALESCE(pg_catalog.array_agg(s.id), '{}'::bigint[]) INTO taken FROM (
+            SELECT r.id FROM core.record AS r
+            WHERE r.id = ANY(allowed) AND NOT r.version
+            ORDER BY r.id FOR UPDATE SKIP LOCKED
+        ) AS s;
+    END IF;
     RETURN QUERY SELECT r.id, r.id = ANY(taken) FROM core.record AS r
         WHERE r.id = ANY(allowed) AND NOT r.version ORDER BY r.id;
 END;

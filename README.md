@@ -206,7 +206,7 @@ edit(id, *, title=KEEP, text=KEEP, data=KEEP, blob=KEEP, parent=KEEP, after=KEEP
 retire(ids, *, replaced_by=None)
 restore(ids)
 tag(ids, *, add=(), remove=(), expires_at=KEEP)
-lock(ids)
+lock(ids, *, wait=False)
 link(src, type, dst, *, note=None, remove=False)
 name(id, scheme, value, *, remove=False)
 state(id, key, value)
@@ -223,7 +223,7 @@ states(key, *, id=None, prefix=False)
 - `retire` hides a batch and optionally replaces every subject with one successor.
 - `restore` brings back retired subjects and the pieces carried by their retirement.
 - `tag` removes then adds named tags across a batch, creating only added tags, and sets or clears their expiry.
-- `lock` locks records for the caller's transaction without waiting, skipping rows another transaction holds.
+- `lock` locks records for the caller's transaction, skipping rows another transaction holds or, with `wait`, waiting for them.
 - `link` adds or removes an oriented link to an id or an unresolved `scheme:value` name.
 - `name` registers a name or removes it from the supplied record, refusing to remove another record's name.
 - `state` sets current JSON state, with None clearing a key and `id=None` selecting installation state.
@@ -252,7 +252,10 @@ of reads at once; `tag_sweep` removes their rows later.
 
 `lock(ids)` takes a row lock (`FOR UPDATE SKIP LOCKED`) on each record that no
 other transaction holds and returns the locked ids in input order; the others
-are skipped, so the call never waits. The locks last until the caller's
+are skipped, so the call never waits. `lock(ids, wait=True)` takes `FOR UPDATE`
+instead: it waits for every holder, subject to the session's `lock_timeout`,
+and returns all ids. Rows are locked in ascending id order, as `retire` locks
+them, so two waiting calls over overlapping ids do not deadlock each other. The locks last until the caller's
 transaction ends, and every core writer on a locked record waits for them.
 Only the given rows are locked, not their containing things. Missing,
 unreadable and version records raise PermissionError and leave nothing locked.
@@ -713,9 +716,9 @@ of that thing waits for it. Two moves that would put two things under each
 other at once end in a deadlock that PostgreSQL resolves by failing one.
 The wrappers have no deadlock or serialization retry policy.
 
-`Content.lock` (the private `core._lock(ids, viewer, groups)`) takes `FOR UPDATE
-SKIP LOCKED` on the given readable non-version rows in ascending id order and
-never waits. Until the caller's transaction ends, every writer that locks one of
+`Content.lock` (the private `core._lock(ids, viewer, groups, wait=false)`) takes
+`FOR UPDATE SKIP LOCKED` on the given readable non-version rows in ascending id
+order and never waits; with `wait` it takes `FOR UPDATE` and waits. Until the caller's transaction ends, every writer that locks one of
 those rows waits, including a `put` or `move` under a locked thing.
 
 Explicit locks and subsequent writes are:

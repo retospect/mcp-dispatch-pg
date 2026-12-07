@@ -1,5 +1,6 @@
 """Tag set times, expiry through Content.tag, and locks that never wait."""
 
+import threading
 from datetime import UTC, datetime, timedelta
 
 import psycopg
@@ -169,3 +170,57 @@ def test_lock_refuses_an_autocommit_connection(content):
     id = Content(content, actor="writer").put("note").id
     with pytest.raises(ValueError, match="autocommit"):
         Content(content, actor="writer").lock(id)
+
+
+def test_lock_with_wait_blocks_until_the_holder_ends_then_locks_all(content, address):
+    api = Content(content, actor="writer")
+    a, b = (api.put("note").id for _ in range(2))
+    with psycopg.connect(address) as holder, psycopg.connect(address) as waiter:
+        assert Content(holder, actor="writer").lock(a) == [a]
+        waiter.execute("SET lock_timeout = '200ms'")
+        with pytest.raises(psycopg.errors.LockNotAvailable):
+            Content(waiter, actor="writer").lock([b, a], wait=True)
+        waiter.rollback()
+        assert Content(holder, actor="writer").lock(b) == [b]
+        holder.commit()
+        waiter.execute("SET lock_timeout = '2s'")
+        assert Content(waiter, actor="writer").lock([b, a], wait=True) == [b, a]
+        with psycopg.connect(address) as third:
+            assert Content(third, actor="writer").lock([a, b]) == []
+
+
+def test_lock_with_wait_waits_for_a_holder_in_another_thread(content, address):
+    id = Content(content, actor="writer").put("note").id
+    done = threading.Event()
+    result: list[list[int]] = []
+    with psycopg.connect(address) as holder:
+        Content(holder, actor="writer").lock(id)
+
+        def wait_for_it():
+            with psycopg.connect(address) as waiter:
+                result.append(Content(waiter, actor="writer").lock(id, wait=True))
+            done.set()
+
+        thread = threading.Thread(target=wait_for_it)
+        thread.start()
+        assert not done.wait(0.3)
+        holder.commit()
+        thread.join(5)
+    assert result == [[id]]
+
+
+def test_lock_with_wait_keeps_the_refusals(grouped, address):
+    api = Content(grouped, actor="writer")
+    mine = api.put("note", owner="writer").id
+    other = api.put("note", owner="editor").id
+    with psycopg.connect(address) as first, psycopg.connect(address) as second:
+        viewer = Content(first, actor="writer", viewer="writer", groups=[])
+        with pytest.raises(PermissionError, match="readable"):
+            viewer.lock([mine, other], wait=True)
+        with pytest.raises(PermissionError, match="readable"):
+            Content(first, actor="writer").lock([mine, 10**9], wait=True)
+        with pytest.raises(ValueError, match="true or false"):
+            Content(first, actor="writer").lock(mine, wait=None)
+        assert Content(second, actor="writer").lock(mine) == [mine]
+    with pytest.raises(ValueError, match="autocommit"):
+        Content(grouped, actor="writer").lock(mine, wait=True)

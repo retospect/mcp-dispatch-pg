@@ -327,13 +327,17 @@ class _Writes(_Context):
             self._require(subjects)
             self._tag(subjects, add, remove, expires_at)
 
-    def lock(self, ids: int | Sequence[int]) -> list[int]:
-        """Lock records until the caller's transaction ends, without waiting.
+    def lock(self, ids: int | Sequence[int], *, wait: bool = False) -> list[int]:
+        """Lock records until the caller's transaction ends.
 
-        Records another transaction holds are skipped; the result is the
-        locked ids in input order. Only the given rows are locked, not their
+        Without wait, records another transaction holds are skipped; with
+        wait, the call waits for them (subject to lock_timeout) and locks all.
+        The result is the locked ids in input order. Rows are locked in
+        ascending id order. Only the given rows are locked, not their
         containing things. Missing or unreadable records raise and lock nothing.
         """
+        if not isinstance(wait, bool):
+            raise ValueError("Pass true or false for wait")
         if self._connection.autocommit:
             raise ValueError(
                 "Lock inside a transaction; autocommit releases the lock at once"
@@ -345,6 +349,7 @@ class _Writes(_Context):
                 ids=subjects,
                 viewer=self._viewer,
                 groups=self._groups,
+                wait=wait,
             )
             if set(found) != set(subjects):
                 raise PermissionError("Choose existing records readable by the viewer")
