@@ -88,7 +88,7 @@ BEGIN
                 MESSAGE = pg_catalog.format('Narrow the tree walk: it reaches more than %s records', $6);
         END IF;
         RETURN QUERY SELECT u.id, level, u.source
-            FROM pg_catalog.unnest(next_ids, next_sources) AS u(id, source);
+            FROM ROWS FROM (pg_catalog.unnest(next_ids), pg_catalog.unnest(next_sources)) AS u(id, source);
         seen := seen || next_ids;
         frontier := next_ids;
     END LOOP;
