@@ -100,6 +100,36 @@ class Tagging:
 
 
 @dataclass(frozen=True)
+class Hop:
+    """A record reached by a tree walk over record.parent.
+
+    depth 0 marks a readable start (source None); otherwise source is the
+    record it was reached from: its child when walking up, its parent down.
+    """
+
+    id: int
+    depth: int
+    source: int | None
+
+
+@dataclass(frozen=True)
+class Vector:
+    """A stored vector of a record for one embedder and part.
+
+    current says whether it was derived from the record's present hash;
+    values is None when the read asked for presence only.
+    """
+
+    record: int
+    embedder: str
+    part: str
+    dim: int
+    of_hash: bytes
+    current: bool
+    values: list[float] | None
+
+
+@dataclass(frozen=True)
 class Change:
     """A timeline entry; pass cursor as before to continue the batch timeline."""
 

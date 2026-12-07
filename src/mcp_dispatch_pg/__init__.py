@@ -9,10 +9,12 @@ from .content import (
     Content,
     Embed,
     EmbedFailed,
+    Hop,
     Link,
     LinkType,
     Record,
     Tagging,
+    Vector,
 )
 from .migrate import MigrationError, Module, Runner
 from .pool import Call, Holder, Pool
@@ -27,8 +29,10 @@ __all__ += [
     "Content",
     "Embed",
     "EmbedFailed",
+    "Hop",
     "Link",
     "LinkType",
     "Record",
     "Tagging",
+    "Vector",
 ]

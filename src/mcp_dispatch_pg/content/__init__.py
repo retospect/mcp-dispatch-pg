@@ -7,9 +7,11 @@ from ._types import Change as Change
 from ._types import Conflict as Conflict
 from ._types import Embed as Embed
 from ._types import EmbedFailed as EmbedFailed
+from ._types import Hop as Hop
 from ._types import Link as Link
 from ._types import Record as Record
 from ._types import Tagging as Tagging
+from ._types import Vector as Vector
 from ._writes import _Writes
 
 __all__ = [
@@ -19,10 +21,12 @@ __all__ = [
     "Content",
     "Embed",
     "EmbedFailed",
+    "Hop",
     "Link",
     "LinkType",
     "Record",
     "Tagging",
+    "Vector",
 ]
 
 

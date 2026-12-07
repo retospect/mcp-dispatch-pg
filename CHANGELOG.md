@@ -19,8 +19,17 @@
   new tagging, with a new set time, setter and expiry, and counts it as changed.
   Before, the expired row stayed and the tag stayed invisible unless the call
   gave a new expiry.
-- Migration `0024_tag_time_lock.sql`. The public SQL surface is unchanged (27
-  functions); `Content` has sixteen operations.
+- Add `Content.tree(ids, *, down=False, depth=1)`: a breadth-first walk over
+  `record.parent`, up to ancestors or down to descendants, depth 1–64, as
+  frozen `Hop(id, depth, source)` results. Retired, version and unreadable
+  records cut the walk; more than 10,000 reached records are refused. The
+  private `core._tree` backs it.
+- Add `Content.vectors(ids, *, embedder=None, part=None, values=True)`: stored
+  vectors of readable live records as frozen `Vector` results, with `current`
+  (derived from the present hash); `values=False` reads presence only. The
+  private `core._vectors` backs it.
+- Migrations `0024_tag_time_lock.sql` and `0025_tree_vectors.sql`. The public
+  SQL surface is unchanged (27 functions); `Content` has eighteen operations.
 
 ## 0.1.1
 

@@ -12,7 +12,7 @@ from .. import state as state_values
 from ..read import LinkType
 from ..record import JSON
 from ._base import _Context, _ids, _mark, _texts
-from ._types import Change, Cursor, Link, Record, Tagging
+from ._types import Change, Cursor, Hop, Link, Record, Tagging, Vector
 
 
 def _view(view: str, *, fisheye: bool = False) -> None:
@@ -383,6 +383,68 @@ class _Reads(_Context):
                     self._connection,
                     ids=_ids(ids),
                     namespaces=_texts(namespaces),
+                    viewer=self._viewer,
+                    groups=self._groups,
+                )
+            ]
+
+    def tree(
+        self, ids: int | Sequence[int], *, down: bool = False, depth: int = 1
+    ) -> list[Hop]:
+        """Walk record.parent up to ancestors or, with down, to descendants.
+
+        Breadth first from the readable live starts, each record once at its
+        least depth; starts come back at depth 0. Retired, version and
+        unreadable records are neither returned nor walked through. Rows are
+        in depth order, then id order (input order at depth 0). A walk that
+        reaches more than 10,000 records is refused.
+        """
+        if not isinstance(down, bool):
+            raise ValueError("Pass true or false for down")
+        if not isinstance(depth, int) or not 1 <= depth <= 64:
+            raise ValueError("Pass depth between 1 and 64")
+        with self._scope():
+            try:
+                rows = read._content_tree(
+                    self._connection,
+                    ids=_ids(ids),
+                    down=down,
+                    depth=depth,
+                    viewer=self._viewer,
+                    groups=self._groups,
+                )
+            except psycopg.errors.InvalidParameterValue as error:
+                raise ValueError(
+                    error.diag.message_primary or "Narrow the tree walk"
+                ) from None
+        return [Hop(*row) for row in rows]
+
+    def vectors(
+        self,
+        ids: int | Sequence[int],
+        *,
+        embedder: str | None = None,
+        part: str | None = None,
+        values: bool = True,
+    ) -> list[Vector]:
+        """Read stored vectors of readable live records, in input, embedder, part order.
+
+        embedder and part narrow the read to one each. values=False reads
+        presence only (Vector.values is None). Vector.current says whether
+        the vector was derived from the record's present hash. Records with
+        no stored vector, and missing or unreadable records, are omitted.
+        """
+        if not isinstance(values, bool):
+            raise ValueError("Pass true or false for values")
+        with self._scope():
+            return [
+                Vector(*row)
+                for row in read._content_vectors(
+                    self._connection,
+                    ids=_ids(ids),
+                    embedder=embedder,
+                    part=part,
+                    values=values,
                     viewer=self._viewer,
                     groups=self._groups,
                 )

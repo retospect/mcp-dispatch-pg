@@ -198,6 +198,8 @@ find(*, view="full", types=None, q=None, by="both", near=None,
 links(ids, *, types=None, depth=1, incoming=False)
 link_types()
 tags(ids, *, namespaces=None)
+tree(ids, *, down=False, depth=1)
+vectors(ids, *, embedder=None, part=None, values=True)
 history(ids, *, limit=100, before=None)
 put(type, *, title=None, text=None, data=None, blob=None, under=None, parent=None,
     after=None, owner=None, tags=(), names=())
@@ -217,6 +219,8 @@ states(key, *, id=None, prefix=False)
 - `find` returns filtered records, ranked results, a total count, or counts by type or tag namespace.
 - `links` reads oriented hops, with deeper walks visiting each destination once at its smallest depth.
 - `tags` reads unexpired direct tags with when and by whom each was set.
+- `tree` walks `record.parent` up to ancestors or down to descendants, to a bounded depth.
+- `vectors` reads stored vectors by embedder and part, or only whether they exist.
 - `history` merges log lines and earlier versions into a newest-first batch timeline.
 - `put` creates a thing or, with `under`, a piece, placing it and setting tags and `(scheme, value)` names atomically.
 - `edit` changes supplied fields, merges data keys (None removes a key), clears explicit None fields, moves and checks an expected content hash.
@@ -243,6 +247,32 @@ tag of the readable records, in record, namespace and name order: `record`,
 so does changing only its expiry; a single-namespace tag that replaces another
 is a new tagging, and so is an expired tagging set again before the sweep
 removed it.
+
+`tree(ids, *, down=False, depth=1)` walks `record.parent` breadth first and
+returns a frozen `Hop(id, depth, source)` per record reached, each once at its
+least depth. The readable live starts come first at depth 0 (source None), in
+input order after following one replacement hop as `get` does; then each depth
+in id order. Up follows a record's parent, so a single start's rows are its
+ancestor chain; down follows the records whose parent was reached, and `source`
+is the record each was reached from. Depth is 1–64. Retired, version and
+unreadable records are neither returned nor walked through, so an unreadable
+ancestor hides everything above it. Writers refuse parent cycles; the walk also
+visits each record once. A top-level piece keeps its thing in `root`, not
+`parent`, so walking down from a thing reaches child things and not its pieces;
+nested pieces are reached from their parent piece. A walk that reaches more than
+10,000 records is refused with ValueError. The private `core._tree(ids, down,
+levels, viewer, groups, cap)` backs it.
+
+`vectors(ids, *, embedder=None, part=None, values=True)` returns a frozen
+`Vector(record, embedder, part, dim, of_hash, current, values)` per stored
+vector of the readable live records, in input, embedder and part order;
+`embedder` and `part` narrow it to one each. `current` says whether `of_hash` is
+the record's present hash (a data edit moves only `body` vectors to the new
+hash, and copied vectors may carry a zero hash). With `values=False` the floats
+are not read and `values` is None, for a presence check. Records without a stored
+vector, and missing or unreadable records, are omitted; replacements are not
+followed. The private `core._vectors(ids, of_embedder, of_part, with_values,
+viewer, groups)` backs it.
 
 `tag(..., expires_at=...)` applies to every added tag on every record, whether
 new or already carried. A timezone-aware time sets the expiry, `None` clears it,

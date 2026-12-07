@@ -205,6 +205,8 @@ def test_a_failed_late_write_rolls_back_the_successful_content_edit(content):
         "links",
         "link_types",
         "tags",
+        "tree",
+        "vectors",
         "history",
         "put",
         "edit",
@@ -218,7 +220,7 @@ def test_a_failed_late_write_rolls_back_the_successful_content_edit(content):
         "states",
     ],
 )
-def test_content_exposes_only_the_sixteen_content_operations(method):
+def test_content_exposes_only_the_eighteen_content_operations(method):
     methods = {name for name in dir(Content) if not name.startswith("_")}
     assert methods == {
         "get",
@@ -226,6 +228,8 @@ def test_content_exposes_only_the_sixteen_content_operations(method):
         "links",
         "link_types",
         "tags",
+        "tree",
+        "vectors",
         "history",
         "put",
         "edit",

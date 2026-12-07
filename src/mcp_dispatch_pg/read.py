@@ -421,6 +421,51 @@ def _content_try_lock(
     return {row[0]: row[1] for row in rows}
 
 
+def _content_tree(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    down: bool,
+    depth: int,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[tuple[int, int, int | None]]:
+    rows = connection.execute(
+        "SELECT record, depth, source FROM core._tree(%s::bigint[], %s, %s, %s, %s::bigint[])",
+        (list(ids), down, depth, viewer, _array(groups)),
+    ).fetchall()
+    return [(row[0], row[1], row[2]) for row in rows]
+
+
+def _content_vectors(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    embedder: str | None,
+    part: str | None,
+    values: bool,
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> list[tuple[int, str, str, int, bytes, bool, list[float] | None]]:
+    rows = connection.execute(
+        "SELECT record, embedder, part, dim, of_hash, fresh, vector "
+        "FROM core._vectors(%s::bigint[], %s, %s, %s, %s, %s::bigint[])",
+        (list(ids), embedder, part, values, viewer, _array(groups)),
+    ).fetchall()
+    return [
+        (
+            r[0],
+            r[1],
+            r[2],
+            r[3],
+            bytes(r[4]),
+            r[5],
+            None if r[6] is None else list(r[6]),
+        )
+        for r in rows
+    ]
+
+
 def _content_blobs(
     connection: Connection[Any],
     *,
