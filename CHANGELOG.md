@@ -1,6 +1,6 @@
 # Changelog
 
-## 0.2.0 (unreleased)
+## 0.2.0
 
 - Add `Content.tags(ids, *, namespaces=None)`: unexpired direct tags as frozen
   `Tagging` results with `set_at`, `set_by` and `expires_at`, readable records
