@@ -24,7 +24,7 @@ def test_tags_returns_set_time_setter_and_expiry_in_tag_order(content):
     rows = api.tags([b.id, a.id])
     assert [(t.record, t.namespace, t.name) for t in rows] == [
         (a.id, "", "bare"),
-        (a.id, "", "claimed-by:x"),
+        (a.id, "claimed-by", "claimed-by:x"),
         (a.id, "topic", "topic:trees"),
         (b.id, "", "bare"),
         (b.id, "topic", "topic:trees"),
@@ -36,7 +36,8 @@ def test_tags_returns_set_time_setter_and_expiry_in_tag_order(content):
     assert all(t.set_at <= _now(content) for t in rows)
 
 
-def test_tags_filters_namespaces_and_omits_unreadable_and_missing_records(content):
+def test_tags_filters_namespaces_and_omits_unreadable_and_missing_records(grouped):
+    content = grouped
     api = Content(content, actor="writer")
     mine = api.put("note", owner="writer", tags=["status:open", "topic:x"])
     other = api.put("note", owner="editor", tags=["status:open"])
@@ -151,8 +152,8 @@ def test_a_locked_record_makes_writers_wait_until_the_holder_ends(content, addre
     assert [t.name for t in Content(content, actor="writer").tags(id)] == ["a"]
 
 
-def test_lock_refuses_missing_or_unreadable_records_and_locks_nothing(content, address):
-    api = Content(content, actor="writer")
+def test_lock_refuses_missing_or_unreadable_records_and_locks_nothing(grouped, address):
+    api = Content(grouped, actor="writer")
     mine = api.put("note", owner="writer").id
     other = api.put("note", owner="editor").id
     with psycopg.connect(address) as first, psycopg.connect(address) as second:
