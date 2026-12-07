@@ -197,6 +197,7 @@ find(*, view="full", types=None, q=None, by="both", near=None,
      order=None, limit=20, offset=0, count=False, mark=None)
 links(ids, *, types=None, depth=1, incoming=False)
 link_types()
+tags(ids, *, namespaces=None)
 history(ids, *, limit=100, before=None)
 put(type, *, title=None, text=None, data=None, blob=None, under=None, parent=None,
     after=None, owner=None, tags=(), names=())
@@ -204,7 +205,8 @@ edit(id, *, title=KEEP, text=KEEP, data=KEEP, blob=KEEP, parent=KEEP, after=KEEP
      expect=None)
 retire(ids, *, replaced_by=None)
 restore(ids)
-tag(ids, *, add=(), remove=())
+tag(ids, *, add=(), remove=(), expires_at=KEEP)
+lock(ids)
 link(src, type, dst, *, note=None, remove=False)
 name(id, scheme, value, *, remove=False)
 state(id, key, value)
@@ -214,12 +216,14 @@ states(key, *, id=None, prefix=False)
 - `get` returns records in mixed id, type-code handle and `scheme:value` order, omitting unknown or unreadable handles and following replacements unless disabled.
 - `find` returns filtered records, ranked results, a total count, or counts by type or tag namespace.
 - `links` reads oriented hops, with deeper walks visiting each destination once at its smallest depth.
+- `tags` reads unexpired direct tags with when and by whom each was set.
 - `history` merges log lines and earlier versions into a newest-first batch timeline.
 - `put` creates a thing or, with `under`, a piece, placing it and setting tags and `(scheme, value)` names atomically.
 - `edit` changes supplied fields, merges data keys (None removes a key), clears explicit None fields, moves and checks an expected content hash.
 - `retire` hides a batch and optionally replaces every subject with one successor.
 - `restore` brings back retired subjects and the pieces carried by their retirement.
-- `tag` removes then adds named tags across a batch, creating only added tags.
+- `tag` removes then adds named tags across a batch, creating only added tags, and sets or clears their expiry.
+- `lock` locks records for the caller's transaction without waiting, skipping rows another transaction holds.
 - `link` adds or removes an oriented link to an id or an unresolved `scheme:value` name.
 - `name` registers a name or removes it from the supplied record, refusing to remove another record's name.
 - `state` sets current JSON state, with None clearing a key and `id=None` selecting installation state.
@@ -230,6 +234,31 @@ names, without viewer filtering. Each frozen `LinkType` carries `slug`, `inverse
 names; endpoint arrays keep their order and NULL remains None. An empty registry
 returns an empty list. The read uses the private `core._link_types()` function
 and is also available on restricted viewers.
+
+`tags(ids, *, namespaces=None)` returns a frozen `Tagging` per unexpired direct
+tag of the readable records, in record, namespace and name order: `record`,
+`name` (as in `Record.tags`), `namespace` (empty for a bare tag), `set_at`,
+`set_by` and `expires_at`. Missing and unreadable records are omitted, as in
+`get`. Adding a tag a record already carries keeps its set time and setter, and
+so does changing only its expiry; a single-namespace tag that replaces another
+is a new tagging, and so is an expired tagging set again before the sweep
+removed it.
+
+`tag(..., expires_at=...)` applies to every added tag on every record, whether
+new or already carried. A timezone-aware time sets the expiry, `None` clears it,
+and `KEEP` (the default) leaves an existing expiry and adds new tags without one.
+`expires_at` without `add` and a naive time are refused. Expired tags drop out
+of reads at once; `tag_sweep` removes their rows later.
+
+`lock(ids)` takes a row lock (`FOR UPDATE SKIP LOCKED`) on each record that no
+other transaction holds and returns the locked ids in input order; the others
+are skipped, so the call never waits. The locks last until the caller's
+transaction ends, and every core writer on a locked record waits for them.
+Only the given rows are locked, not their containing things. Missing,
+unreadable and version records raise PermissionError and leave nothing locked.
+An autocommit connection is refused, because its transaction would end, and
+release the lock, inside the call. A claim reads candidates, locks them, then
+reads them again under the lock before it decides.
 
 `states(key, *, id=None, prefix=False)` returns a dict of key/value pairs for
 installation state or for one record selected by number, type-code handle or
@@ -684,6 +713,11 @@ of that thing waits for it. Two moves that would put two things under each
 other at once end in a deadlock that PostgreSQL resolves by failing one.
 The wrappers have no deadlock or serialization retry policy.
 
+`Content.lock` (the private `core._lock(ids, viewer, groups)`) takes `FOR UPDATE
+SKIP LOCKED` on the given readable non-version rows in ascending id order and
+never waits. Until the caller's transaction ends, every writer that locks one of
+those rows waits, including a `put` or `move` under a locked thing.
+
 Explicit locks and subsequent writes are:
 
 | Writer | Record/working row lock order | Subsequent write order |
@@ -867,6 +901,7 @@ core._tag_id(name text, actor text) -> bigint
 core.tag(records bigint[], tag bigint, actor text, expires_at timestamptz=?,
          note jsonb=?, remove boolean=false) -> bigint[]
 core._untag(records bigint[], tag bigint, actor text, note jsonb=?) -> bigint[]
+core._tag_expiry(records bigint[], tag bigint, actor text, expires_at timestamptz) -> bigint[]
 core._tag_sweep(n integer=1000) -> bigint
 core.purge(ids bigint[], actor text) -> bigint[]
 core._purge_retired(type text, before timestamptz, actor text, n integer=1000) -> bigint
@@ -935,8 +970,14 @@ record already has competing tags there; expired unswept taggings still count.
 `tag` takes a live tag thing and existing non-version target records, including
 retired targets. Namespace and single policy come from its namespace; the caller
 cannot supply them. A closed namespace removes competing taggings before adding
-the tag. Repeating a tagging preserves its row, creator and creation time, only
-updating a nonnull supplied expiry; NULL does not clear an expiry. `untag` also
+the tag. Repeating an unexpired tagging preserves its row, creator and creation time, only
+updating a nonnull supplied expiry; NULL does not clear an expiry. Repeating an
+expired tagging that the sweep has not removed replaces it with a new tagging
+(new creator, creation time and expiry) and counts it as changed. The private
+`core._tag_expiry(records, tag, actor, expires_at)` sets or, with NULL, clears
+the expiry of existing unexpired taggings, keeping creator and creation time,
+and returns the changed record ids in first input order; `Content.tag` uses it
+to clear. `untag` also
 accepts a retired tag. Both return distinct changed record ids in first input
 order. They write `tag`/`untag` events only for newly added/removed taggings with a
 supplied note, including on pieces; policy replacements and expiry renewals are
@@ -1303,7 +1344,8 @@ core.get(ids bigint[], viewer text=NULL, groups bigint[]=NULL, follow boolean=tr
 core._resolve(handles text[], viewer text=NULL, groups bigint[]=NULL)
     -> table(handle text, record bigint)
 core._tags_of(ids bigint[], namespaces text[]=NULL, viewer text=NULL, groups bigint[]=NULL)
-    -> table(record bigint, namespace text, tag bigint, value text, expires_at timestamptz)
+    -> table(record bigint, namespace text, tag bigint, value text, expires_at timestamptz,
+             set_at timestamptz, set_by text)
 core._walk(ids bigint[], types text[], depth integer, incoming boolean=false,
           viewer text=NULL, groups bigint[]=NULL, cap integer=10000)
     -> setof core.walk_result(record bigint, depth integer, via bigint, source bigint)

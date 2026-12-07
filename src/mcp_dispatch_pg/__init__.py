@@ -12,6 +12,7 @@ from .content import (
     Link,
     LinkType,
     Record,
+    Tagging,
 )
 from .migrate import MigrationError, Module, Runner
 from .pool import Call, Holder, Pool
@@ -29,4 +30,5 @@ __all__ += [
     "Link",
     "LinkType",
     "Record",
+    "Tagging",
 ]

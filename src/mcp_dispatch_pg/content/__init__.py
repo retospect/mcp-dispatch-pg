@@ -9,6 +9,7 @@ from ._types import Embed as Embed
 from ._types import EmbedFailed as EmbedFailed
 from ._types import Link as Link
 from ._types import Record as Record
+from ._types import Tagging as Tagging
 from ._writes import _Writes
 
 __all__ = [
@@ -21,6 +22,7 @@ __all__ = [
     "Link",
     "LinkType",
     "Record",
+    "Tagging",
 ]
 
 

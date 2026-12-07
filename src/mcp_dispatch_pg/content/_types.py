@@ -84,6 +84,22 @@ class Link:
 
 
 @dataclass(frozen=True)
+class Tagging:
+    """An unexpired direct tag of a record, with when and by whom it was set.
+
+    Adding a tag the record already carries keeps set_at and set_by; changing
+    only the expiry keeps them too. An expired tagging set again is a new one.
+    """
+
+    record: int
+    name: str
+    namespace: str
+    set_at: datetime
+    set_by: str
+    expires_at: datetime | None
+
+
+@dataclass(frozen=True)
 class Change:
     """A timeline entry; pass cursor as before to continue the batch timeline."""
 

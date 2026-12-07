@@ -54,13 +54,19 @@ class Resolved:
 
 @dataclass(frozen=True)
 class Tag:
-    """An unexpired direct tagging; value is the tag's core.alias.value."""
+    """An unexpired direct tagging; value is the tag's core.alias.value.
+
+    set_at and set_by are when and by whom the tagging was set. Adding a tag a
+    record already carries keeps them; an expired tagging set again gets new ones.
+    """
 
     record: int
     namespace: str
     tag: int
     value: str
     expires_at: datetime | None
+    set_at: datetime
+    set_by: str
 
 
 @dataclass(frozen=True)
@@ -177,9 +183,9 @@ def tags_of(
     viewer: str | None = None,
     groups: Sequence[int] | None = None,
 ) -> list[Tag]:
-    """Read unexpired direct tags in record, namespace, value order."""
+    """Read unexpired direct tags in record, namespace, value order, with set times."""
     rows = connection.execute(
-        "SELECT record, namespace, tag, value, expires_at FROM core._tags_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
+        "SELECT record, namespace, tag, value, expires_at, set_at, set_by FROM core._tags_of(%s::bigint[], %s::text[], %s, %s::bigint[])",
         (list(ids), _array(namespaces), viewer, _array(groups)),
     ).fetchall()
     return [Tag(*row) for row in rows]
@@ -398,6 +404,20 @@ def _content_lock(
         (list(ids), viewer, _array(groups)),
     ).fetchall()
     return [Record(*row) for row in rows]
+
+
+def _content_try_lock(
+    connection: Connection[Any],
+    *,
+    ids: Sequence[int],
+    viewer: str | None,
+    groups: Sequence[int] | None,
+) -> dict[int, bool]:
+    rows = connection.execute(
+        "SELECT id, locked FROM core._lock(%s::bigint[], %s, %s::bigint[])",
+        (list(ids), viewer, _array(groups)),
+    ).fetchall()
+    return {row[0]: row[1] for row in rows}
 
 
 def _content_blobs(

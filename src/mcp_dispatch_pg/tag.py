@@ -65,6 +65,25 @@ def untag(
     )
 
 
+def _tag_expiry(
+    connection: Connection[Any],
+    *,
+    records: Sequence[int],
+    tag: int,
+    actor: str,
+    expires_at: datetime | None,
+) -> list[int]:
+    """Set or clear (None) the expiry of existing unexpired taggings."""
+    return cast(
+        list[int],
+        _call(
+            connection,
+            "SELECT core._tag_expiry(%s::bigint[], %s, %s, %s)",
+            (list(records), tag, actor, expires_at),
+        ),
+    )
+
+
 def tag_sweep(connection: Connection[Any], *, n: int = 1000) -> int:
     """Remove up to n expired taggings without events."""
     return int(_call(connection, "SELECT core._tag_sweep(%s)", (n,)))

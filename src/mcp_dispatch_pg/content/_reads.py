@@ -12,7 +12,7 @@ from .. import state as state_values
 from ..read import LinkType
 from ..record import JSON
 from ._base import _Context, _ids, _mark, _texts
-from ._types import Change, Cursor, Link, Record
+from ._types import Change, Cursor, Link, Record, Tagging
 
 
 def _view(view: str, *, fisheye: bool = False) -> None:
@@ -362,6 +362,31 @@ class _Reads(_Context):
                         )
                     )
             return result
+
+    def tags(
+        self,
+        ids: int | Sequence[int],
+        *,
+        namespaces: str | Sequence[str] | None = None,
+    ) -> list[Tagging]:
+        """Read unexpired direct tags with set times, in record, namespace, name order.
+
+        Unreadable and missing records are omitted, as in get. A bare tag's
+        namespace is the empty string.
+        """
+        with self._scope():
+            return [
+                Tagging(
+                    t.record, t.value, t.namespace, t.set_at, t.set_by, t.expires_at
+                )
+                for t in read.tags_of(
+                    self._connection,
+                    ids=_ids(ids),
+                    namespaces=_texts(namespaces),
+                    viewer=self._viewer,
+                    groups=self._groups,
+                )
+            ]
 
     def history(
         self,

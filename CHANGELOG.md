@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- Add `Content.tags(ids, *, namespaces=None)`: unexpired direct tags as frozen
+  `Tagging` results with `set_at`, `set_by` and `expires_at`, readable records
+  only. `read.Tag` and the private `core._tags_of` also return `set_at` and
+  `set_by`.
+- `Content.tag` takes `expires_at`: a timezone-aware time sets the expiry of
+  every added tag, new or already carried, `None` clears it, and `KEEP` (the
+  default) behaves as before. Changing an expiry keeps the set time. The private
+  `core._tag_expiry` does the clearing.
+- Add `Content.lock(ids)`: row locks with `FOR UPDATE SKIP LOCKED` for the
+  caller's transaction, returning the locked ids; rows another transaction holds
+  are skipped. Autocommit connections are refused. The private `core._lock`
+  backs it.
+- `core.tag` sets an expired tagging that the sweep has not removed again as a
+  new tagging, with a new set time, setter and expiry, and counts it as changed.
+  Before, the expired row stayed and the tag stayed invisible unless the call
+  gave a new expiry.
+- Migration `0024_tag_time_lock.sql`. The public SQL surface is unchanged (27
+  functions); `Content` has sixteen operations.
+
 ## 0.1.1
 
 Meaning searches with a type filter could be refused because an unrelated

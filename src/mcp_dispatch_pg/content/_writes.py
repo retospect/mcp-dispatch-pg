@@ -1,6 +1,7 @@
 """Atomic compositions of the existing content writers."""
 
 from collections.abc import Sequence
+from datetime import datetime
 from typing import cast
 
 from .. import alias, derived, position, read, record
@@ -87,7 +88,11 @@ class _Writes(_Context):
         return self._assemble(rows)[0]
 
     def _tag(
-        self, ids: Sequence[int], add: Sequence[str], remove: Sequence[str]
+        self,
+        ids: Sequence[int],
+        add: Sequence[str],
+        remove: Sequence[str],
+        expires_at: datetime | _Keep | None = KEEP,
     ) -> None:
         if not ids:
             return
@@ -102,7 +107,21 @@ class _Writes(_Context):
                 tags.untag(self._connection, records=ids, tag=id, actor=self._actor)
         for name in dict.fromkeys(add):
             id = tags.tag_id(self._connection, name=name, actor=self._actor)
-            tags.tag(self._connection, records=ids, tag=id, actor=self._actor)
+            tags.tag(
+                self._connection,
+                records=ids,
+                tag=id,
+                actor=self._actor,
+                expires_at=None if isinstance(expires_at, _Keep) else expires_at,
+            )
+            if expires_at is None:
+                tags._tag_expiry(
+                    self._connection,
+                    records=ids,
+                    tag=id,
+                    actor=self._actor,
+                    expires_at=None,
+                )
 
     def put(
         self,
@@ -289,12 +308,47 @@ class _Writes(_Context):
         *,
         add: Sequence[str] = (),
         remove: Sequence[str] = (),
+        expires_at: datetime | _Keep | None = KEEP,
     ) -> None:
-        """Remove then add tag names over one batch, creating only added tags."""
+        """Remove then add tag names over one batch, creating only added tags.
+
+        expires_at applies to every added tag on every record, new or already
+        carried: a timezone-aware time sets the expiry, None clears it, and
+        KEEP leaves an existing expiry and adds new tags without one. Changing
+        an expiry keeps the tagging's set time.
+        """
+        if not isinstance(expires_at, _Keep):
+            if not add:
+                raise ValueError("Pass add with expires_at")
+            if expires_at is not None and expires_at.utcoffset() is None:
+                raise ValueError("Pass a timezone-aware expires_at")
         subjects = _ids(ids)
         with self._scope():
             self._require(subjects)
-            self._tag(subjects, add, remove)
+            self._tag(subjects, add, remove, expires_at)
+
+    def lock(self, ids: int | Sequence[int]) -> list[int]:
+        """Lock records until the caller's transaction ends, without waiting.
+
+        Records another transaction holds are skipped; the result is the
+        locked ids in input order. Only the given rows are locked, not their
+        containing things. Missing or unreadable records raise and lock nothing.
+        """
+        if self._connection.autocommit:
+            raise ValueError(
+                "Lock inside a transaction; autocommit releases the lock at once"
+            )
+        subjects = list(dict.fromkeys(_ids(ids)))
+        with self._scope():
+            found = read._content_try_lock(
+                self._connection,
+                ids=subjects,
+                viewer=self._viewer,
+                groups=self._groups,
+            )
+            if set(found) != set(subjects):
+                raise PermissionError("Choose existing records readable by the viewer")
+        return [id for id in subjects if found[id]]
 
     def link(
         self,
